@@ -20,6 +20,7 @@ class RouteTests(unittest.TestCase):
             project.mkdir()
             for index in range(301):
                 (project / f"file-{index:03}.ts").write_text(f"const n = {index};\n")
+            (project / "notes.lock").write_text("existing lock file\n")
             config = directory / "projects.json"
             config.write_text(json.dumps({"projects": [{"id": "scan-test", "name": "Scan test", "directory": str(project)}]}))
             with socket.socket() as sock:
@@ -44,6 +45,7 @@ class RouteTests(unittest.TestCase):
                     self.fail("server did not start")
                 self.assertEqual(len(get("/api/tree?project=scan-test")["tree"]), 301)
                 get("/api/file?project=scan-test&path=file-300.ts")
+                get("/api/file?project=scan-test&path=notes.lock")
                 self.assertEqual(get("/api/review?project=scan-test")["pendingCount"], 0)
             finally:
                 server.terminate()

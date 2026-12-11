@@ -108,8 +108,9 @@ async function api(req, res, url) {
   if (route === '/api/file' && req.method === 'GET') {
     const project = await projectFor(projectId);
     const relative = url.searchParams.get('path');
+    if (!store.state.snapshots[store.key(project.id, relative)]) await scanProject(project, await tree(project.directory));
     const content = await readText(await safeFile(project, relative));
-    const hash = await store.observe(project.id, relative, content, 'Unknown', null, Boolean(store.state.scannedProjects?.[project.id]));
+    const hash = await store.observe(project.id, relative, content);
     return json(res, 200, { path: relative, content, hash });
   }
   if (route === '/api/file' && req.method === 'PUT') {
