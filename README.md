@@ -1,0 +1,49 @@
+# Commonroom
+
+A local browser IDE for working on the same files as coding agents. Monaco provides normal editing, navigation, undo, search, and language highlighting. Commonroom adds code threads, a review checkpoint, and a change trail that distinguishes edits made in this UI from reported agent edits and unreported external edits.
+
+## Run
+
+```bash
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from the local dev dashboard's `projects.json`, plus this repository. Pick a project from the header. `npm run build` and `npm start` serve a production build.
+
+## Editing and comments
+
+- Changes made in the editor save to the selected local file after 650 ms of inactivity. A revision check prevents overwriting a file that changed on disk. If there is a conflict, the unsaved editor text remains visible.
+- Click the `+` in the editor gutter or press `⌘⌥M` (`Ctrl+Alt+M` on Windows/Linux) to start a thread. A selection offers a range anchor. Nearby declarations are offered as symbol anchors.
+- Questions remain open until resolved. Agent replies can carry a Codex chat ID, so the IDE thread and chat can refer to the same answer.
+- The Context pane holds project decisions, goals, and constraints that the agent API returns alongside open questions.
+- The Activity pane shows changes since the project review checkpoint. Mark reviewed to make a new shared checkpoint. The side pane can be hidden to give the editor more room.
+- Consecutive UI saves of the same file form one activity. If the latest activity is immediately undone back to its original content within 10 seconds, it disappears. A comment, review, or agent action between the edit and undo keeps both edits in the trail.
+
+## Agent bridge
+
+The local JSON API and MCP bridge are the integration points for a Codex companion. The bridge runs with `npm run bridge` over stdio and exposes project context, questions, activity, replies, edit attribution, summaries, and IDE links. Register `node /path/to/commonroom/bridge/mcp.mjs` as a local MCP server in the agent client you use. Start the Commonroom app first.
+
+| Action | Endpoint |
+| --- | --- |
+| Read open questions and recent activity | `GET /api/agent/context?project=<id>` |
+| Start an attributable work session | `POST /api/agent/session` with `{"project":"career-hub","agent":"Codex","chatId":"..."}` |
+| Report a changed file after writing it | `POST /api/agent/change` with `{"sessionId":"...","path":"src/App.tsx"}` |
+| Answer a thread | `POST /api/threads/<thread-id>/reply` with `{"author":"agent","sessionId":"...","text":"..."}` |
+| Condense edit activities | `POST /api/agent/activity-summary` with `{"sessionId":"...","eventIds":["..."],"title":"...","description":"..."}` |
+| Add shared context | `POST /api/context` with `{"project":"career-hub","sessionId":"...","title":"...","text":"..."}` |
+| End the session | `POST /api/agent/session/<session-id>/end` |
+
+To attribute an agent edit reliably, read the file through Commonroom before editing it, start a session, then report each changed file. Reading it establishes the before revision. If a file changes without a report, Commonroom labels the observed change **Unknown**. It does not infer an author from a concurrently active session.
+
+A card or chat link can target a specific place in the IDE:
+
+```text
+http://127.0.0.1:4011/?project=career-hub&file=src%2FApp.tsx&line=42&thread=<thread-id>
+```
+
+The current UI handles `project`, `file`, and `thread`; line navigation is available from activity cards. A Codex plugin can use these links for answer and change summary cards.
+
+## Current scope
+
+State lives in ignored `.commonroom/state.json`, while source files remain in their original repositories. The app reads and writes existing text files up to 1 MB. Symbol anchors follow a declaration when it has one unambiguous match in the file; uncertain anchors are flagged in stored state. The app currently observes external file changes for the open file when it polls and for files explicitly reported by an agent. Agent summaries replace grouped raw edits in the activity view without deleting those edit records. Full diff views, new file creation, and Codex companion cards that invoke the MCP bridge are next steps.

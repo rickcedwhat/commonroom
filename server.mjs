@@ -1,0 +1,235 @@
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import os from 'node:os';
+import { digest, changedLines, recordEdit } from './lib/core.mjs';
+import { StateStore } from './lib/state.mjs';
+
+const execFileAsync = promisify(execFile);
+const root = path.dirname(fileURLToPath(import.meta.url));
+const store = new StateStore(process.env.COMMONROOM_STATE_PATH || path.join(root, '.commonroom', 'state.json'));
+await store.load();
+const port = Number(process.env.PORT || 4011);
+const host = '127.0.0.1';
+const dashboardConfig = process.env.LOCAL_DEV_DASHBOARD_CONFIG || path.join(os.homedir(), 'Documents/Projects/local-dev-dashboard/projects.json');
+const ignored = new Set(['.git', 'node_modules', 'dist', '.next', '.commonroom', 'coverage']);
+
+function fail(status, message) { const error = new Error(message); error.status = status; throw error; }
+function json(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); }
+async function body(req) {
+  let raw = '';
+  for await (const chunk of req) { raw += chunk; if (raw.length > 2_000_000) fail(413, 'Request is too large'); }
+  try { return JSON.parse(raw || '{}'); } catch { fail(400, 'Invalid JSON'); }
+}
+async function projects() {
+  let configured = [];
+  try { configured = JSON.parse(await fs.readFile(dashboardConfig, 'utf8')).projects || []; } catch {}
+  const values = [{ id: 'commonroom', name: 'Commonroom', directory: root }, ...configured]
+    .filter(p => p.id && p.directory && path.isAbsolute(p.directory));
+  const unique = new Map();
+  for (const item of values) {
+    try { if ((await fs.stat(item.directory)).isDirectory()) unique.set(item.id, { id: item.id, name: item.name || item.id, directory: item.directory }); } catch {}
+  }
+  return [...unique.values()];
+}
+async function projectFor(id) {
+  const project = (await projects()).find(p => p.id === id);
+  if (!project) fail(404, 'Project not found');
+  return project;
+}
+async function safeFile(project, relative) {
+  if (!relative || path.isAbsolute(relative) || relative.split(/[\\/]/).some(part => !part || part === '..' || ignored.has(part))) fail(400, 'Invalid file path');
+  const base = await fs.realpath(project.directory);
+  const full = await fs.realpath(path.resolve(base, relative)).catch(() => fail(404, 'File not found'));
+  if (!full.startsWith(`${base}${path.sep}`)) fail(403, 'File is outside the project');
+  const stat = await fs.stat(full);
+  if (!stat.isFile() || stat.size > 1_000_000) fail(413, 'Only text files up to 1 MB are supported');
+  return full;
+}
+async function readText(file) {
+  const bytes = await fs.readFile(file);
+  if (bytes.includes(0)) fail(415, 'Binary file');
+  return bytes.toString('utf8');
+}
+async function tree(directory, prefix = '', depth = 0) {
+  if (depth > 5) return [];
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  const result = [];
+  for (const entry of entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))) {
+    if (ignored.has(entry.name) || entry.isSymbolicLink()) continue;
+    const relative = path.posix.join(prefix, entry.name);
+    if (entry.isDirectory()) result.push({ name: entry.name, path: relative, type: 'directory', children: await tree(path.join(directory, entry.name), relative, depth + 1) });
+    else if (entry.isFile() && !entry.name.endsWith('.lock')) result.push({ name: entry.name, path: relative, type: 'file' });
+    if (result.length >= 300) break;
+  }
+  return result;
+}
+async function gitBranch(directory) {
+  try { return (await execFileAsync('git', ['branch', '--show-current'], { cwd: directory, timeout: 2500 })).stdout.trim(); }
+  catch { return ''; }
+}
+
+async function api(req, res, url) {
+  const route = url.pathname;
+  if (route === '/api/projects' && req.method === 'GET') return json(res, 200, { projects: await projects() });
+  const projectId = url.searchParams.get('project') || (req.method === 'GET' ? '' : undefined);
+  if (route === '/api/tree' && req.method === 'GET') {
+    const project = await projectFor(projectId);
+    return json(res, 200, { tree: await tree(project.directory), branch: await gitBranch(project.directory) });
+  }
+  if (route === '/api/file' && req.method === 'GET') {
+    const project = await projectFor(projectId);
+    const relative = url.searchParams.get('path');
+    const content = await readText(await safeFile(project, relative));
+    const hash = await store.observe(project.id, relative, content);
+    return json(res, 200, { path: relative, content, hash });
+  }
+  if (route === '/api/file' && req.method === 'PUT') {
+    const data = await body(req);
+    const project = await projectFor(data.project);
+    const full = await safeFile(project, data.path);
+    if (typeof data.content !== 'string' || typeof data.baseHash !== 'string') fail(400, 'Content and baseHash required');
+    const before = await readText(full);
+    if (digest(before) !== data.baseHash) return json(res, 409, { error: 'File changed on disk. Reload before saving.', currentHash: digest(before) });
+    if (before === data.content) return json(res, 200, { hash: data.baseHash, changed: false });
+    await fs.writeFile(full, data.content);
+    const hash = await store.userEdit(project.id, data.path, before, data.content, changedLines(before, data.content));
+    return json(res, 200, { hash, changed: true });
+  }
+  if (route === '/api/events' && req.method === 'GET') {
+    await projectFor(projectId);
+    return json(res, 200, { events: store.state.events.filter(e => e.projectId === projectId).slice(-100).reverse(), summaries: store.state.summaries.filter(s => s.projectId === projectId).slice(-30) });
+  }
+  if (route === '/api/review' && req.method === 'GET') {
+    await projectFor(projectId);
+    return json(res, 200, { checkpoint: store.state.checkpoints[projectId] || null });
+  }
+  if (route === '/api/review' && req.method === 'POST') {
+    const data = await body(req); await projectFor(data.project);
+    const checkpoint = { id: randomUUID(), projectId: data.project, kind: 'review', actor: 'Cedrick', createdAt: new Date().toISOString() };
+    await store.update(state => { state.events.push(checkpoint); state.checkpoints[data.project] = checkpoint; });
+    return json(res, 201, { checkpoint });
+  }
+  if (route === '/api/threads' && req.method === 'GET') {
+    await projectFor(projectId);
+    return json(res, 200, { threads: store.state.threads.filter(t => t.projectId === projectId).slice().reverse() });
+  }
+  if (route === '/api/context' && req.method === 'GET') {
+    await projectFor(projectId);
+    return json(res, 200, { notes: store.state.contexts[projectId] || [] });
+  }
+  if (route === '/api/context' && req.method === 'POST') {
+    const data = await body(req); await projectFor(data.project);
+    if (!data.title?.trim() || data.title.length > 160 || !data.text?.trim() || data.text.length > 5_000) fail(400, 'Title and note text required');
+    const session = data.sessionId && store.state.sessions.find(s => s.id === data.sessionId && s.projectId === data.project && !s.endedAt);
+    if (data.sessionId && !session) fail(403, 'Active agent session required');
+    const note = { id: randomUUID(), title: data.title.trim(), text: data.text.trim(), author: session?.agent || 'Cedrick', chatId: session?.chatId || null, createdAt: new Date().toISOString() };
+    await store.update(state => { (state.contexts[data.project] ||= []).push(note); state.events.push({ id: randomUUID(), kind: 'context', projectId: data.project, actor: note.author, createdAt: note.createdAt }); });
+    return json(res, 201, { note });
+  }
+  if (route === '/api/threads' && req.method === 'POST') {
+    const data = await body(req); const project = await projectFor(data.project);
+    if (!data.path || !data.text?.trim() || data.text.length > 10_000 || !['line', 'range', 'symbol'].includes(data.anchor?.kind)
+      || !Number.isInteger(data.anchor.line) || data.anchor.line < 1) fail(400, 'A file, comment, and valid anchor are required');
+    const content = await readText(await safeFile(project, data.path));
+    if (data.anchor.line > content.split('\n').length) fail(400, 'Anchor line is outside the file');
+    const thread = { id: randomUUID(), projectId: data.project, path: data.path, anchor: data.anchor, status: 'open', createdAt: new Date().toISOString(), messages: [{ id: randomUUID(), author: 'Cedrick', text: data.text.trim(), createdAt: new Date().toISOString() }] };
+    await store.update(state => { state.threads.push(thread); state.events.push({ id: randomUUID(), kind: 'thread', projectId: data.project, path: data.path, actor: 'Cedrick', threadId: thread.id, createdAt: thread.createdAt }); });
+    return json(res, 201, { thread });
+  }
+  const threadRoute = route.match(/^\/api\/threads\/([^/]+)\/(reply|resolve)$/);
+  if (threadRoute && req.method === 'POST') {
+    const data = await body(req);
+    const thread = store.state.threads.find(t => t.id === threadRoute[1]);
+    if (!thread) fail(404, 'Thread not found');
+    if (threadRoute[2] === 'resolve') {
+      await store.update(() => { thread.status = 'resolved'; thread.resolvedAt = new Date().toISOString(); });
+    } else {
+      if (!data.text?.trim() || data.text.length > 10_000) fail(400, 'Reply text of up to 10,000 characters required');
+      const session = data.sessionId && store.state.sessions.find(s => s.id === data.sessionId && s.projectId === thread.projectId);
+      if (data.author === 'agent' && !session) fail(403, 'Active agent session required');
+      await store.update(state => {
+        thread.messages.push({ id: randomUUID(), author: session?.agent || 'Cedrick', text: data.text.trim(), chatId: session?.chatId || null, createdAt: new Date().toISOString() });
+        state.events.push({ id: randomUUID(), kind: 'reply', projectId: thread.projectId, path: thread.path, actor: session?.agent || 'Cedrick', threadId: thread.id, createdAt: new Date().toISOString() });
+      });
+    }
+    return json(res, 200, { thread });
+  }
+  if (route === '/api/agent/session' && req.method === 'POST') {
+    const data = await body(req); await projectFor(data.project);
+    if (!data.agent?.trim()) fail(400, 'Agent name required');
+    const session = { id: randomUUID(), projectId: data.project, agent: data.agent.trim(), chatId: data.chatId || null, summary: data.summary || '', startedAt: new Date().toISOString(), endedAt: null };
+    await store.update(state => { state.sessions.push(session); });
+    return json(res, 201, { session });
+  }
+  const endSession = route.match(/^\/api\/agent\/session\/([^/]+)\/end$/);
+  if (endSession && req.method === 'POST') {
+    const session = store.state.sessions.find(s => s.id === endSession[1]);
+    if (!session) fail(404, 'Session not found');
+    await store.update(() => { session.endedAt = new Date().toISOString(); });
+    return json(res, 200, { session });
+  }
+  if (route === '/api/agent/change' && req.method === 'POST') {
+    const data = await body(req);
+    const session = store.state.sessions.find(s => s.id === data.sessionId && !s.endedAt);
+    if (!session) fail(403, 'Active agent session required');
+    const project = await projectFor(session.projectId);
+    const content = await readText(await safeFile(project, data.path));
+    const afterHash = digest(content);
+    await store.update(state => {
+      const latest = [...state.events].reverse().find(e => e.projectId === project.id && e.path === data.path && e.afterHash === afterHash && e.actor === 'Unknown');
+      if (latest) { latest.actor = session.agent; latest.source = 'agent'; latest.sessionId = session.id; }
+      else {
+        const previous = state.snapshots[store.key(project.id, data.path)];
+        if (previous && previous.hash !== afterHash) recordEdit(state.events, { projectId: project.id, path: data.path, actor: session.agent, source: 'agent', sessionId: session.id, beforeHash: previous.hash, afterHash });
+      }
+      state.snapshots[store.key(project.id, data.path)] = { hash: afterHash, observedAt: new Date().toISOString() };
+    });
+    return json(res, 200, { hash: afterHash });
+  }
+  if (route === '/api/agent/context' && req.method === 'GET') {
+    await projectFor(projectId);
+    return json(res, 200, { openThreads: store.state.threads.filter(t => t.projectId === projectId && t.status === 'open'), recentEvents: store.state.events.filter(e => e.projectId === projectId).slice(-30), contextNotes: store.state.contexts[projectId] || [], api: { startSession: 'POST /api/agent/session', reportChange: 'POST /api/agent/change', reply: 'POST /api/threads/:id/reply', addContext: 'POST /api/context' } });
+  }
+  if (route === '/api/agent/activity-summary' && req.method === 'POST') {
+    const data = await body(req);
+    const session = store.state.sessions.find(s => s.id === data.sessionId && !s.endedAt);
+    if (!session) fail(403, 'Active agent session required');
+    if (!Array.isArray(data.eventIds) || !data.eventIds.length || data.eventIds.length > 30
+      || new Set(data.eventIds).size !== data.eventIds.length || !data.title?.trim() || data.title.length > 160
+      || typeof data.description !== 'string' || data.description.length > 2000) fail(400, 'Event IDs, title, and description required');
+    const events = data.eventIds.map(id => store.state.events.find(e => e.id === id && e.projectId === session.projectId && e.kind === 'edit'));
+    if (events.some(e => !e)) fail(400, 'Only edit events from this project can be summarized');
+    if (store.state.summaries.some(s => s.eventIds.some(id => data.eventIds.includes(id)))) fail(409, 'An event is already summarized');
+    const summary = { id: randomUUID(), projectId: session.projectId, eventIds: data.eventIds, title: data.title.trim(), description: data.description.trim(), actor: session.agent, path: events[0].path, startLine: events[0].startLine, createdAt: new Date().toISOString() };
+    await store.update(state => { state.summaries.push(summary); });
+    return json(res, 201, { summary });
+  }
+  fail(404, 'Endpoint not found');
+}
+
+let vite;
+if (process.env.NODE_ENV !== 'production') {
+  const { createServer } = await import('vite');
+  vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'spa' });
+}
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, `http://${host}:${port}`);
+    if (req.headers.host && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host)) fail(403, 'Local access only');
+    if (req.headers.origin && !new URL(req.headers.origin).hostname.match(/^(127\.0\.0\.1|localhost)$/)) fail(403, 'Local origin required');
+    if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    if (vite) return vite.middlewares(req, res, () => json(res, 404, { error: 'Not found' }));
+    const relative = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+    const file = path.resolve(root, 'dist', relative);
+    if (!file.startsWith(`${path.resolve(root, 'dist')}${path.sep}`)) fail(403, 'Invalid path');
+    const bytes = await fs.readFile(file);
+    const type = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.html') ? 'text/html' : 'application/octet-stream';
+    res.writeHead(200, { 'Content-Type': type }); res.end(bytes);
+  } catch (error) { json(res, error.status || 500, { error: error.message }); }
+});
+server.listen(port, host, () => console.log(`Commonroom: http://${host}:${port}`));

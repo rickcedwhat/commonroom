@@ -1,0 +1,19 @@
+{
+  "name": "commonroom-ide",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "build": "vite build",
+    "start": "NODE_ENV=production node server.mjs",
+    "bridge": "node bridge/mcp.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "monaco-editor": "^0.58.0",
+    "vite": "^8.4.0",
+    "zod": "^4.6.7"
+  }
+}
