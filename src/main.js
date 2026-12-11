@@ -78,16 +78,24 @@ const paneWidths = {
 };
 const preferredWidths = { ...paneWidths };
 const paneLimits = { explorer: [170, 500], panel: [240, 600] };
+function updatePaneBounds() {
+  for (const pane of ['explorer', 'panel']) {
+    const [minimum, maximum] = paneLimits[pane];
+    const other = pane === 'explorer' ? ($('#side-panel').classList.contains('collapsed') ? 0 : paneWidths.panel) : paneWidths.explorer;
+    const available = workArea.clientWidth - other - 320 - 10;
+    const handle = $(`#${pane}-resizer`);
+    handle.setAttribute('aria-valuemin', String(minimum));
+    handle.setAttribute('aria-valuemax', String(Math.max(minimum, Math.min(maximum, available))));
+    handle.setAttribute('aria-valuenow', String(paneWidths[pane]));
+  }
+}
 function setPaneWidth(pane, width, persist = false) {
   const [minimum, maximum] = paneLimits[pane];
   const other = pane === 'explorer' ? ($('#side-panel').classList.contains('collapsed') ? 0 : paneWidths.panel) : paneWidths.explorer;
   const available = workArea.clientWidth - other - 320 - 10;
   paneWidths[pane] = Math.max(minimum, Math.min(maximum, available, Math.round(width)));
   workArea.style.setProperty(`--${pane === 'explorer' ? 'explorer' : 'panel'}-width`, `${paneWidths[pane]}px`);
-  const handle = $(`#${pane === 'explorer' ? 'explorer' : 'panel'}-resizer`);
-  handle.setAttribute('aria-valuemin', String(minimum));
-  handle.setAttribute('aria-valuemax', String(Math.max(minimum, Math.min(maximum, available))));
-  handle.setAttribute('aria-valuenow', String(paneWidths[pane]));
+  updatePaneBounds();
   if (persist) { preferredWidths[pane] = paneWidths[pane]; storageSet(`commonroom-${pane}-width`, String(paneWidths[pane])); }
   editor.layout();
 }
@@ -234,7 +242,7 @@ function renderPanel() {
     panel.innerHTML = `<div class="panel-section-head"><div><h2>Shared context</h2><p>Project notes visible to you and agents</p></div></div>${state.contextNotes.slice().reverse().map(note => `<div class="context-card"><span class="context-label">${escapeHtml(note.author)} · ${stamp(note.createdAt)}</span><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.text)}</p></div>`).join('') || '<div class="empty-panel">No context notes yet. Add a decision, constraint, or project goal.</div>'}<div class="context-composer"><input id="context-title" maxlength="160" placeholder="Title, such as a decision or constraint" aria-label="Context note title"><textarea id="context-text" placeholder="What should you and the agents remember?" aria-label="Context note text"></textarea><button id="add-context" class="primary-button">Add context</button></div>`;
   }
 }
-function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); renderPanel(); editor.layout(); }
+function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); editor.layout(); }
 function hidePanel() { state.panelOpen = false; $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
 async function refreshSide() {
   const projectId = state.project;
