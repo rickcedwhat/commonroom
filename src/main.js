@@ -15,12 +15,14 @@ self.MonacoEnvironment = { getWorker(_, label) {
 } };
 
 const qs = new URLSearchParams(location.search);
+const storageGet = key => { try { return localStorage.getItem(key); } catch (error) { console.warn('Commonroom storage read failed', error); return null; } };
+const storageSet = (key, value) => { try { localStorage.setItem(key, value); } catch (error) { console.warn('Commonroom storage write failed', error); } };
 const state = {
-  project: qs.get('project') || localStorage.getItem('commonroom-project') || 'career-hub',
+  project: qs.get('project') || storageGet('commonroom-project') || 'career-hub',
   file: qs.get('file') || '', lineTarget: Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], contextNotes: [],
   panel: 'activity', panelOpen: true, threadsScope: 'file', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
-  reviewedId: '', pending: [], showHistory: false, conflict: false, tabs: [],
+  reviewedId: '', pending: [], showHistory: false, conflict: false, tabs: [], openRequestId: 0,
 };
 const $ = selector => document.querySelector(selector);
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -85,7 +87,7 @@ function renderProjects() {
 const tabStorageKey = () => `commonroom-tabs:${state.project}`;
 function activeTab() { return state.tabs.find(tab => tab.path === state.file); }
 function persistTabs() {
-  localStorage.setItem(tabStorageKey(), JSON.stringify({ paths: state.tabs.map(tab => tab.path), active: state.file, positions: Object.fromEntries(state.tabs.filter(tab => tab.position).map(tab => [tab.path, tab.position])) }));
+  storageSet(tabStorageKey(), JSON.stringify({ paths: state.tabs.map(tab => tab.path), active: state.file, positions: Object.fromEntries(state.tabs.filter(tab => tab.position).map(tab => [tab.path, tab.position])) }));
 }
 function renderTabs() {
   $('#file-tabs').innerHTML = state.tabs.map(tab => {
@@ -200,23 +202,30 @@ function renderDecorations() {
 }
 async function openFile(file, line = null) {
   if (!file) return;
+  const requestId = ++state.openRequestId;
+  const projectId = state.project;
   if (file === state.file && activeTab()?.model) {
     if (line) { editor.revealLineInCenter(line); editor.setPosition({ lineNumber: line, column: 1 }); state.lineTarget = line; updateUrl(); }
     editor.focus(); return;
   }
   clearTimeout(state.saveTimer);
   if (state.file && editor.getValue() !== state.savedContent) await saveFile();
+  if (requestId !== state.openRequestId || projectId !== state.project) return;
   const previous = activeTab();
   if (previous?.model && editor.getModel() === previous.model) { previous.viewState = editor.saveViewState(); previous.position = editor.getPosition(); previous.hash = state.hash; previous.savedContent = state.savedContent; previous.conflict = state.conflict; }
   let tab = state.tabs.find(item => item.path === file);
-  state.loading = true; clearNotice();
+  if (!tab) { tab = { path: file }; state.tabs.push(tab); renderTabs(); }
+  clearNotice();
   try {
-    if (!tab?.model) {
-      const data = await api(`/api/file?${fileQuery(file)}`);
-      if (!tab) { tab = { path: file }; state.tabs.push(tab); }
-      tab.model = monaco.editor.createModel(data.content, fileLanguage(file), monaco.Uri.parse(`commonroom:///${state.project}/${file}`));
+    if (!tab.model) {
+      const data = await (tab.loadPromise ||= api(`/api/file?${fileQuery(file)}`));
+      if (projectId !== state.project || !state.tabs.includes(tab)) return;
+      if (!tab.model) tab.model = monaco.editor.createModel(data.content, fileLanguage(file), monaco.Uri.parse(`commonroom:///${state.project}/${file}`));
       tab.hash = data.hash; tab.savedContent = data.content; tab.conflict = false;
+      tab.loadPromise = null;
     }
+    if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab)) return;
+    state.loading = true;
     state.file = file; state.lineTarget = line; state.activeThread = null;
     state.hash = tab.hash; state.savedContent = tab.savedContent; state.conflict = tab.conflict; hoverLine = 0;
     editor.setModel(tab.model);
@@ -226,7 +235,10 @@ async function openFile(file, line = null) {
     $('#empty-editor').classList.add('hidden'); $('#editor').classList.remove('hidden');
     if (line) editor.revealLineInCenter(line), editor.setPosition({ lineNumber: line, column: 1 });
     persistTabs(); updateUrl(); renderTabs(); renderTree(); renderPanel(); renderDecorations(); editor.focus();
-  } catch (error) { notice(error.message, 'error'); }
+  } catch (error) {
+    if (projectId === state.project && state.tabs.includes(tab) && !tab.model) { state.tabs.splice(state.tabs.indexOf(tab), 1); renderTabs(); persistTabs(); }
+    notice(error.message, 'error');
+  }
   finally { state.loading = false; }
 }
 async function saveFile() {
@@ -282,15 +294,17 @@ editor.onMouseDown(e => {
   }
 });
 async function closeTab(file) {
-  const index = state.tabs.findIndex(tab => tab.path === file);
-  if (index < 0) return;
-  const tab = state.tabs[index];
+  const tab = state.tabs.find(item => item.path === file);
+  if (!tab) return;
   if (file === state.file) {
     clearTimeout(state.saveTimer);
     if (editor.getValue() !== state.savedContent) await saveFile();
   }
+  const index = state.tabs.indexOf(tab);
+  if (index < 0) return;
   if (tab.model && tab.model.getValue() !== tab.savedContent && !confirm(`Discard unsaved changes in ${file}?`)) return;
   const wasActive = file === state.file;
+  if (tab.loadPromise) state.openRequestId++;
   if (wasActive) { editor.setModel(null); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false; state.lineTarget = null; }
   tab.model?.dispose(); state.tabs.splice(index, 1);
   if (wasActive) {
@@ -310,7 +324,7 @@ $('#project-select').onchange = async e => {
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); for (const tab of state.tabs) tab.model?.dispose();
   state.tabs = []; state.project = e.target.value; state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
-  state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; localStorage.setItem('commonroom-project', state.project); await loadProject();
+  state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; storageSet('commonroom-project', state.project); await loadProject();
 };
 $('#file-tree').addEventListener('click', e => { const file = e.target.closest('[data-file]')?.dataset.file; if (file) { $('.explorer').classList.remove('mobile-open'); openFile(file); } });
 $('#file-tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]')?.dataset.closeTab; if (close) { closeTab(close); return; } const file = e.target.closest('[data-tab]')?.dataset.tab; if (file) openFile(file); });
@@ -356,7 +370,7 @@ async function loadProject() {
     const allFiles = (items) => items.flatMap(item => item.type === 'file' ? [item.path] : allFiles(item.children || []));
     const available = new Set(allFiles(state.tree));
     let stored = {};
-    const storedRaw = localStorage.getItem(tabStorageKey());
+    const storedRaw = storageGet(tabStorageKey());
     try { stored = JSON.parse(storedRaw || '{}'); } catch {}
     state.tabs = (Array.isArray(stored.paths) ? stored.paths : []).filter(file => available.has(file)).map(file => ({ path: file, position: stored.positions?.[file] || null }));
     if (state.file && !available.has(state.file)) state.file = '';
@@ -381,7 +395,7 @@ async function init() {
     state.reviewedId = '';
     renderProjects(); await loadProject();
     if (qs.get('thread')) { state.activeThread = qs.get('thread'); showPanel('threads'); }
-    setInterval(async () => { try { const data = await api(`/api/tree?${projectQuery()}`); state.tree = data.tree; state.branch = data.branch; await refreshSide(); if (!state.file || editor.getValue() !== state.savedContent) return; const file = await api(`/api/file?${fileQuery(state.file)}`); if (file.hash !== state.hash) { state.hash = file.hash; state.savedContent = file.content; state.loading = true; editor.setValue(file.content); state.loading = false; const tab = activeTab(); if (tab) { tab.hash = file.hash; tab.savedContent = file.content; tab.conflict = false; } $('#save-state').textContent = 'Updated on disk'; renderTabs(); await refreshSide(); } } catch {} }, 3000);
+    setInterval(async () => { try { const data = await api(`/api/tree?${projectQuery()}`); state.tree = data.tree; state.branch = data.branch; await refreshSide(); if (!state.file || editor.getValue() !== state.savedContent) return; const file = await api(`/api/file?${fileQuery(state.file)}`); if (file.hash !== state.hash) { state.hash = file.hash; state.savedContent = file.content; state.conflict = false; state.loading = true; editor.setValue(file.content); state.loading = false; const tab = activeTab(); if (tab) { tab.hash = file.hash; tab.savedContent = file.content; tab.conflict = false; } $('#save-state').textContent = 'Updated on disk'; renderTabs(); await refreshSide(); } } catch {} }, 3000);
   } catch (error) { notice(error.message, 'error'); }
 }
 init();
