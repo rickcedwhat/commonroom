@@ -181,7 +181,9 @@ function renderPanel() {
 function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); renderPanel(); editor.layout(); }
 function hidePanel() { state.panelOpen = false; $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); editor.layout(); }
 async function refreshSide() {
+  const projectId = state.project;
   const [threads, events, review, context] = await Promise.all([api(`/api/threads?${projectQuery()}`), api(`/api/events?${projectQuery()}`), api(`/api/review?${projectQuery()}`), api(`/api/context?${projectQuery()}`)]);
+  if (projectId !== state.project) return;
   const draftIds = ['comment-input', 'reply-input', 'context-title', 'context-text'];
   const drafts = Object.fromEntries(draftIds.map(id => [id, document.getElementById(id)?.value]));
   const focusedId = draftIds.includes(document.activeElement?.id) ? document.activeElement.id : null;
@@ -387,6 +389,28 @@ async function loadProject() {
   } catch (error) { notice(error.message, 'error'); }
 }
 window.addEventListener('beforeunload', () => { const tab = activeTab(); if (tab) { tab.position = editor.getPosition(); persistTabs(); } });
+async function pollWorkspace() {
+  try {
+    const projectId = state.project;
+    const data = await api(`/api/tree?project=${encodeURIComponent(projectId)}`);
+    if (projectId !== state.project) return;
+    state.tree = data.tree; state.branch = data.branch;
+    await refreshSide();
+    if (projectId !== state.project) return;
+    const tab = activeTab(), model = editor.getModel();
+    if (!tab?.model || tab.model !== model || model.getValue() !== tab.savedContent) return;
+    const requestedHash = tab.hash, requestedContent = tab.savedContent;
+    const file = await api(`/api/file?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(tab.path)}`);
+    if (projectId !== state.project || activeTab() !== tab || editor.getModel() !== model
+      || tab.hash !== requestedHash || tab.savedContent !== requestedContent || model.getValue() !== requestedContent) return;
+    if (file.hash === requestedHash) return;
+    state.loading = true;
+    try { model.setValue(file.content); } finally { state.loading = false; }
+    state.hash = file.hash; state.savedContent = file.content; state.conflict = false;
+    tab.hash = file.hash; tab.savedContent = file.content; tab.conflict = false;
+    $('#save-state').textContent = 'Updated on disk'; renderTabs(); await refreshSide();
+  } catch {}
+}
 async function init() {
   try {
     if (window.innerWidth < 900) hidePanel();
@@ -395,7 +419,7 @@ async function init() {
     state.reviewedId = '';
     renderProjects(); await loadProject();
     if (qs.get('thread')) { state.activeThread = qs.get('thread'); showPanel('threads'); }
-    setInterval(async () => { try { const data = await api(`/api/tree?${projectQuery()}`); state.tree = data.tree; state.branch = data.branch; await refreshSide(); if (!state.file || editor.getValue() !== state.savedContent) return; const file = await api(`/api/file?${fileQuery(state.file)}`); if (file.hash !== state.hash) { state.hash = file.hash; state.savedContent = file.content; state.conflict = false; state.loading = true; editor.setValue(file.content); state.loading = false; const tab = activeTab(); if (tab) { tab.hash = file.hash; tab.savedContent = file.content; tab.conflict = false; } $('#save-state').textContent = 'Updated on disk'; renderTabs(); await refreshSide(); } } catch {} }, 3000);
+    setInterval(pollWorkspace, 3000);
   } catch (error) { notice(error.message, 'error'); }
 }
 init();
