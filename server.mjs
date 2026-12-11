@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
-import { digest, changedLines, recordEdit } from './lib/core.mjs';
+import { digest, changedLines, recordEdit, pendingReviewEvents } from './lib/core.mjs';
 import { StateStore } from './lib/state.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -56,7 +56,6 @@ async function readText(file) {
   return bytes.toString('utf8');
 }
 async function tree(directory, prefix = '', depth = 0) {
-  if (depth > 5) return [];
   const entries = await fs.readdir(directory, { withFileTypes: true });
   const result = [];
   for (const entry of entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))) {
@@ -64,9 +63,38 @@ async function tree(directory, prefix = '', depth = 0) {
     const relative = path.posix.join(prefix, entry.name);
     if (entry.isDirectory()) result.push({ name: entry.name, path: relative, type: 'directory', children: await tree(path.join(directory, entry.name), relative, depth + 1) });
     else if (entry.isFile() && !entry.name.endsWith('.lock')) result.push({ name: entry.name, path: relative, type: 'file' });
-    if (result.length >= 300) break;
   }
   return result;
+}
+async function scanProject(project, nodes) {
+  const files = [];
+  const directories = [];
+  const visit = items => { for (const item of items) { if (item.type === 'directory') { directories.push(item.path); visit(item.children || []); } else files.push(item.path); } };
+  visit(nodes);
+  const initial = !store.state.scannedProjects?.[project.id] || !store.state.seenPaths?.[project.id];
+  const seen = store.state.seenPaths?.[project.id] || {};
+  const newFiles = new Set(files.filter(relative => !seen[relative]));
+  if (newFiles.size || initial) await store.update(state => {
+    const paths = (state.seenPaths ||= {})[project.id] ||= {};
+    for (const relative of newFiles) paths[relative] = initial ? 'baseline' : 'pending-create';
+    (state.scannedProjects ||= {})[project.id] = true;
+  });
+  if (directories.some(relative => !store.state.snapshots[store.key(project.id, `${relative}/`)])) await store.update(state => {
+    for (const relative of directories) {
+      const key = store.key(project.id, `${relative}/`);
+      if (!state.snapshots[key]) {
+        if (!initial) recordEdit(state.events, { projectId: project.id, path: relative, actor: 'Unknown', source: 'external', sessionId: null, beforeHash: null, afterHash: 'directory', changeType: 'directory' });
+        state.snapshots[key] = { hash: 'directory', observedAt: new Date().toISOString() };
+      }
+    }
+  });
+  for (const relative of files) {
+    try {
+      const content = await readText(await safeFile(project, relative));
+      const previous = store.state.snapshots[store.key(project.id, relative)];
+      if (!previous || previous.hash !== digest(content)) await store.observe(project.id, relative, content, 'Unknown', null, !previous && store.state.seenPaths[project.id][relative] === 'pending-create');
+    } catch (error) { if (error.status === 403) throw error; }
+  }
 }
 async function gitBranch(directory) {
   try { return (await execFileAsync('git', ['branch', '--show-current'], { cwd: directory, timeout: 2500 })).stdout.trim(); }
@@ -79,11 +107,14 @@ async function api(req, res, url) {
   const projectId = url.searchParams.get('project') || (req.method === 'GET' ? '' : undefined);
   if (route === '/api/tree' && req.method === 'GET') {
     const project = await projectFor(projectId);
-    return json(res, 200, { tree: await tree(project.directory), branch: await gitBranch(project.directory) });
+    const nodes = await tree(project.directory);
+    await scanProject(project, nodes);
+    return json(res, 200, { tree: nodes, branch: await gitBranch(project.directory) });
   }
   if (route === '/api/file' && req.method === 'GET') {
     const project = await projectFor(projectId);
     const relative = url.searchParams.get('path');
+    if (!store.state.snapshots[store.key(project.id, relative)]) await scanProject(project, await tree(project.directory));
     const content = await readText(await safeFile(project, relative));
     const hash = await store.observe(project.id, relative, content);
     return json(res, 200, { path: relative, content, hash });
@@ -106,7 +137,9 @@ async function api(req, res, url) {
   }
   if (route === '/api/review' && req.method === 'GET') {
     await projectFor(projectId);
-    return json(res, 200, { checkpoint: store.state.checkpoints[projectId] || null });
+    const checkpoint = store.state.checkpoints[projectId] || null;
+    const pending = pendingReviewEvents(store.state.events.filter(e => e.projectId === projectId), checkpoint?.id);
+    return json(res, 200, { checkpoint, pendingCount: pending.length, pending });
   }
   if (route === '/api/review' && req.method === 'POST') {
     const data = await body(req); await projectFor(data.project);
@@ -178,16 +211,25 @@ async function api(req, res, url) {
     const session = store.state.sessions.find(s => s.id === data.sessionId && !s.endedAt);
     if (!session) fail(403, 'Active agent session required');
     const project = await projectFor(session.projectId);
-    const content = await readText(await safeFile(project, data.path));
-    const afterHash = digest(content);
+    let afterHash;
+    try { afterHash = digest(await readText(await safeFile(project, data.path))); }
+    catch (error) {
+      if (error.status !== 413) throw error;
+      const base = await fs.realpath(project.directory);
+      if (!data.path || path.isAbsolute(data.path) || data.path.split(/[\\/]/).some(part => !part || part === '..' || ignored.has(part))) fail(400, 'Invalid path');
+      const full = await fs.realpath(path.resolve(base, data.path)).catch(() => fail(404, 'Path not found'));
+      if (!full.startsWith(`${base}${path.sep}`) || !(await fs.stat(full)).isDirectory()) throw error;
+      afterHash = 'directory';
+    }
     await store.update(state => {
-      const latest = [...state.events].reverse().find(e => e.projectId === project.id && e.path === data.path && e.afterHash === afterHash && e.actor === 'Unknown');
-      if (latest) { latest.actor = session.agent; latest.source = 'agent'; latest.sessionId = session.id; }
+      const latestForPath = [...state.events].reverse().find(e => e.projectId === project.id && e.path === data.path && e.kind === 'edit');
+      const latest = latestForPath?.afterHash === afterHash && latestForPath.actor === 'Unknown' ? latestForPath : null;
+      if (latest) { latest.observedAs = 'Unknown'; latest.actor = session.agent; latest.source = 'agent'; latest.sessionId = session.id; latest.reportedAt = new Date().toISOString(); }
       else {
-        const previous = state.snapshots[store.key(project.id, data.path)];
-        if (previous && previous.hash !== afterHash) recordEdit(state.events, { projectId: project.id, path: data.path, actor: session.agent, source: 'agent', sessionId: session.id, beforeHash: previous.hash, afterHash });
+        const previous = state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)];
+        if (!previous || previous.hash !== afterHash) recordEdit(state.events, { projectId: project.id, path: data.path, actor: session.agent, source: 'agent', sessionId: session.id, beforeHash: previous?.hash || null, afterHash, changeType: afterHash === 'directory' ? 'directory' : previous ? 'edit' : 'create' });
       }
-      state.snapshots[store.key(project.id, data.path)] = { hash: afterHash, observedAt: new Date().toISOString() };
+      state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)] = { hash: afterHash, observedAt: new Date().toISOString() };
     });
     return json(res, 200, { hash: afterHash });
   }
@@ -205,7 +247,7 @@ async function api(req, res, url) {
     const events = data.eventIds.map(id => store.state.events.find(e => e.id === id && e.projectId === session.projectId && e.kind === 'edit'));
     if (events.some(e => !e)) fail(400, 'Only edit events from this project can be summarized');
     if (store.state.summaries.some(s => s.eventIds.some(id => data.eventIds.includes(id)))) fail(409, 'An event is already summarized');
-    const summary = { id: randomUUID(), projectId: session.projectId, eventIds: data.eventIds, title: data.title.trim(), description: data.description.trim(), actor: session.agent, path: events[0].path, startLine: events[0].startLine, createdAt: new Date().toISOString() };
+    const summary = { id: randomUUID(), projectId: session.projectId, eventIds: data.eventIds, title: data.title.trim(), description: data.description.trim(), actor: session.agent, path: events[0].path, paths: [...new Set(events.map(e => e.path))], startLine: events[0].startLine, createdAt: new Date().toISOString() };
     await store.update(state => { state.summaries.push(summary); });
     return json(res, 201, { summary });
   }
