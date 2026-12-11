@@ -22,6 +22,7 @@ class RouteTests(unittest.TestCase):
                 (project / f"file-{index:03}.ts").write_text(f"const n = {index};\n")
             (project / "notes.lock").write_text("existing lock file\n")
             (project / "later.ts").write_bytes(b"\x00binary for first scan")
+            (project / "review.ts").write_text("const oldLine = true;\n")
             config = directory / "projects.json"
             config.write_text(json.dumps({"projects": [{"id": "scan-test", "name": "Scan test", "directory": str(project)}]}))
             with socket.socket() as sock:
@@ -44,7 +45,7 @@ class RouteTests(unittest.TestCase):
                         time.sleep(0.1)
                 else:
                     self.fail("server did not start")
-                self.assertEqual(len(get("/api/tree?project=scan-test")["tree"]), 302)
+                self.assertEqual(len(get("/api/tree?project=scan-test")["tree"]), 303)
                 get("/api/file?project=scan-test&path=file-300.ts")
                 get("/api/file?project=scan-test&path=notes.lock")
                 (project / "later.ts").write_text("const readable = true;\n")
@@ -59,6 +60,16 @@ class RouteTests(unittest.TestCase):
                 (project / "new.ts").write_text("const created = true;\n")
                 get("/api/file?project=scan-test&path=new.ts")
                 self.assertEqual(get("/api/review?project=scan-test")["pendingCount"], 2)
+                (project / "review.ts").write_text("const newLine = false;\n")
+                get("/api/tree?project=scan-test")
+                diff = get("/api/review/diff?project=scan-test&path=review.ts")
+                self.assertEqual(diff["actors"], ["Unknown"])
+                self.assertEqual(diff["hunks"][0]["removed"], ["const oldLine = true;"])
+                self.assertEqual(diff["hunks"][0]["newLines"], 1)
+                request = urllib.request.Request(base + "/api/review", data=b'{"project":"scan-test"}', headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(request, timeout=20):
+                    pass
+                self.assertEqual(get("/api/review/diff?project=scan-test&path=review.ts")["hunks"], [])
             finally:
                 server.terminate()
                 server.wait(timeout=5)

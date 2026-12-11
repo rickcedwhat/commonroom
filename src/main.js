@@ -22,7 +22,7 @@ const state = {
   file: qs.get('file') || '', lineTarget: Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], contextNotes: [],
   panel: 'activity', panelOpen: true, threadsScope: 'file', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
-  reviewedId: '', pending: [], showHistory: false, conflict: false, tabs: [], openRequestId: 0,
+  reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
 };
 const $ = selector => document.querySelector(selector);
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -50,7 +50,7 @@ $('#app').innerHTML = `
     <div class="work-area">
       <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span id="file-count"></span></div><div id="file-tree" class="file-tree"></div></aside>
       <main class="main-area">
-        <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
+        <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
         <div id="notice" class="notice hidden" role="status"></div>
         <div id="editor" class="editor" aria-label="Code editor"></div>
         <div id="empty-editor" class="empty-editor">Select a file to read and edit local code.<br><span>Comments, questions, and changes stay connected to this project.</span></div>
@@ -190,17 +190,100 @@ async function refreshSide() {
   const selection = focusedId ? { start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : null;
   state.threads = threads.threads; state.events = events.events; state.summaries = events.summaries || []; state.contextNotes = context.notes;
   state.reviewedId = review.checkpoint?.id || ''; state.pending = review.pending || [];
-  renderQuestionsCount(); renderPanel(); renderTree(); renderDecorations();
+  renderQuestionsCount(); renderPanel(); renderTree(); renderDecorations(); refreshReviewDiff();
   for (const [id, value] of Object.entries(drafts)) if (value !== undefined && document.getElementById(id)) document.getElementById(id).value = value;
   if (focusedId && document.getElementById(focusedId)) { const input = document.getElementById(focusedId); input.focus(); input.setSelectionRange(selection.start, selection.end); }
 }
 let decorations = [];
 let hoverLine = 0;
+let reviewDecorations = [];
+let reviewZones = [];
+let reviewObservers = [];
+const reviewExpanded = new Set();
+document.addEventListener('pointerdown', event => {
+  const button = event.target.closest?.('.review-removed-toggle');
+  if (!button) return;
+  event.preventDefault(); event.stopPropagation();
+  button.click();
+}, true);
+document.addEventListener('click', event => {
+  const button = event.target.closest?.('.review-removed-toggle');
+  if (!button) return;
+  event.preventDefault(); event.stopPropagation();
+  const key = button.dataset.reviewKey;
+  reviewExpanded.has(key) ? reviewExpanded.delete(key) : reviewExpanded.add(key);
+  renderReviewDecorations();
+}, true);
 function renderDecorations() {
   const threadLines = new Set(state.threads.filter(t => t.path === state.file && t.status === 'open').map(t => t.anchor.line));
   const markers = [...threadLines].map(line => ({ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, glyphMarginClassName: 'comment-glyph', glyphMarginHoverMessage: { value: 'Open comment thread' } } }));
   if (hoverLine && !threadLines.has(hoverLine)) markers.push({ range: new monaco.Range(hoverLine, 1, hoverLine, 1), options: { isWholeLine: true, glyphMarginClassName: 'add-comment-glyph', glyphMarginHoverMessage: { value: 'Add comment to line ' + hoverLine } } });
   decorations = editor.deltaDecorations(decorations, markers);
+}
+function renderReviewDecorations() {
+  const diff = state.reviewDiff?.path === state.file && state.reviewDiff.currentHash === activeTab()?.hash && editor.getModel()?.getValue() === activeTab()?.savedContent ? state.reviewDiff : null;
+  const model = editor.getModel();
+  const markers = [];
+  if (diff?.available && model) {
+    for (const hunk of diff.hunks) {
+      if (!hunk.newLines) continue;
+      const start = Math.min(hunk.newStart, model.getLineCount());
+      const end = Math.min(hunk.newStart + hunk.newLines - 1, model.getLineCount());
+      markers.push({ range: new monaco.Range(start, 1, end, 1), options: { isWholeLine: true, className: 'review-added-line', linesDecorationsClassName: 'review-added-gutter', hoverMessage: { value: `Changed since review · ${diff.actors.join(', ')}${diff.includesUiEdits ? ', Cedrick' : ''}` } } });
+    }
+  }
+  reviewDecorations = editor.deltaDecorations(reviewDecorations, markers);
+  for (const observer of reviewObservers) observer.disconnect();
+  reviewObservers = [];
+  editor.changeViewZones(accessor => {
+    for (const id of reviewZones) accessor.removeZone(id);
+    reviewZones = [];
+    if (!diff?.available || !model) return;
+    for (const hunk of diff.hunks) {
+      if (!hunk.removed.length) continue;
+      const key = `${hunk.oldStart}:${hunk.newStart}`;
+      const expanded = reviewExpanded.has(key);
+      const node = document.createElement('div'); node.className = 'review-removed-zone';
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'review-removed-toggle';
+      const attribution = diff.includesUiEdits ? `${diff.actors.join(', ')} + Cedrick` : diff.actors.join(', ');
+      button.dataset.reviewKey = key;
+      button.textContent = `${expanded ? 'Hide' : 'Show'} ${hunk.removed.length} removed ${hunk.removed.length === 1 ? 'line' : 'lines'} · ${attribution}`;
+      node.append(button);
+      if (expanded) {
+        const code = document.createElement('pre'); code.textContent = hunk.removed.join('\n'); node.append(code);
+        const scroll = document.createElement('input'); scroll.type = 'range'; scroll.className = 'review-removed-scroll';
+        scroll.min = '0'; scroll.max = '1000'; scroll.value = '0'; scroll.setAttribute('aria-label', 'Scroll removed code horizontally');
+        scroll.addEventListener('input', () => { code.scrollLeft = (code.scrollWidth - code.clientWidth) * Number(scroll.value) / 1000; });
+        code.addEventListener('scroll', () => { const max = code.scrollWidth - code.clientWidth; scroll.value = max ? String(Math.round(code.scrollLeft / max * 1000)) : '0'; });
+        node.append(scroll);
+        const observer = new ResizeObserver(() => {
+          if (!node.isConnected) { observer.disconnect(); return; }
+          scroll.hidden = code.scrollWidth <= code.clientWidth;
+        });
+        observer.observe(code);
+        reviewObservers.push(observer);
+      }
+      const expandedHeight = 25 + Math.min(14 + hunk.removed.length * 22, 246) + 18;
+      reviewZones.push(accessor.addZone({ afterLineNumber: Math.min(Math.max(0, hunk.newStart - 1), model.getLineCount()), heightInPx: expanded ? expandedHeight : 25, domNode: node }));
+    }
+  });
+  $('#review-status').textContent = !diff ? '' : !diff.available ? 'Earlier diff unavailable' : diff.hunks.length ? `${diff.hunks.length} review ${diff.hunks.length === 1 ? 'change' : 'changes'}` : '';
+}
+async function refreshReviewDiff() {
+  const tab = activeTab(), model = editor.getModel();
+  const pending = state.pending.filter(event => event.path === state.file);
+  if (!tab?.model || tab.model !== model || !pending.length) {
+    state.reviewRequestId++; state.reviewDiff = null; state.reviewDiffKey = ''; reviewExpanded.clear(); renderReviewDecorations(); return;
+  }
+  if (model.getValue() !== tab.savedContent) return;
+  const key = `${state.project}:${tab.path}:${tab.hash}:${pending.map(event => `${event.id}:${event.actor}`).join('|')}`;
+  if (key === state.reviewDiffKey) return;
+  const requestId = ++state.reviewRequestId, projectId = state.project;
+  try {
+    const diff = await api(`/api/review/diff?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(tab.path)}`);
+    if (requestId !== state.reviewRequestId || state.project !== projectId || activeTab() !== tab || editor.getModel() !== model || model.getValue() !== tab.savedContent || diff.currentHash !== tab.hash) return;
+    state.reviewDiff = diff; state.reviewDiffKey = key; reviewExpanded.clear(); renderReviewDecorations();
+  } catch { /* The file may have changed between the tree poll and this request. */ }
 }
 async function openFile(file, line = null) {
   if (!file) return;
@@ -231,12 +314,13 @@ async function openFile(file, line = null) {
     state.file = file; state.lineTarget = line; state.activeThread = null;
     state.hash = tab.hash; state.savedContent = tab.savedContent; state.conflict = tab.conflict; hoverLine = 0;
     editor.setModel(tab.model);
+    state.reviewDiff = null; state.reviewDiffKey = ''; state.reviewRequestId++; reviewExpanded.clear(); renderReviewDecorations();
     if (tab.viewState) editor.restoreViewState(tab.viewState);
     else if (tab.position) editor.setPosition(tab.position);
     $('#language-label').textContent = fileLanguage(file); $('#save-state').textContent = state.conflict ? 'Conflict' : tab.model.getValue() !== tab.savedContent ? 'Unsaved' : 'Saved';
     $('#empty-editor').classList.add('hidden'); $('#editor').classList.remove('hidden');
     if (line) editor.revealLineInCenter(line), editor.setPosition({ lineNumber: line, column: 1 });
-    persistTabs(); updateUrl(); renderTabs(); renderTree(); renderPanel(); renderDecorations(); editor.focus();
+    persistTabs(); updateUrl(); renderTabs(); renderTree(); renderPanel(); renderDecorations(); refreshReviewDiff(); editor.focus();
   } catch (error) {
     if (projectId === state.project && state.tabs.includes(tab) && !tab.model) { state.tabs.splice(state.tabs.indexOf(tab), 1); renderTabs(); persistTabs(); }
     notice(error.message, 'error');
@@ -266,7 +350,7 @@ async function saveFile() {
   } finally { state.saving = false; }
 }
 function scheduleSave() { clearTimeout(state.saveTimer); $('#save-state').textContent = 'Editing'; renderTabs(); state.saveTimer = setTimeout(saveFile, 650); }
-editor.onDidChangeModelContent(() => { if (!state.loading && state.file) scheduleSave(); });
+editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { renderReviewDecorations(); scheduleSave(); } });
 editor.onDidChangeCursorPosition(e => { $('#cursor-position').textContent = `Line ${e.position.lineNumber}, Column ${e.position.column}`; const tab = activeTab(); if (tab) tab.position = e.position; });
 function openComposer(line = null) {
   if (!state.file) return;
@@ -312,7 +396,7 @@ async function closeTab(file) {
   if (wasActive) {
     const next = state.tabs[Math.min(index, state.tabs.length - 1)];
     if (next) await openFile(next.path);
-    else { $('#editor').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; renderTree(); renderPanel(); updateUrl(); }
+    else { $('#editor').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; state.reviewDiff = null; state.reviewDiffKey = ''; renderReviewDecorations(); renderTree(); renderPanel(); updateUrl(); }
   }
   persistTabs(); renderTabs();
 }
