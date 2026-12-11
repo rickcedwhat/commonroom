@@ -76,7 +76,7 @@ async function scanProject(project, nodes) {
   const newFiles = new Set(files.filter(relative => !seen[relative]));
   if (newFiles.size || initial) await store.update(state => {
     const paths = (state.seenPaths ||= {})[project.id] ||= {};
-    for (const relative of files) paths[relative] = true;
+    for (const relative of newFiles) paths[relative] = initial ? 'baseline' : 'pending-create';
     (state.scannedProjects ||= {})[project.id] = true;
   });
   if (directories.some(relative => !store.state.snapshots[store.key(project.id, `${relative}/`)])) await store.update(state => {
@@ -92,7 +92,7 @@ async function scanProject(project, nodes) {
     try {
       const content = await readText(await safeFile(project, relative));
       const previous = store.state.snapshots[store.key(project.id, relative)];
-      if (!previous || previous.hash !== digest(content)) await store.observe(project.id, relative, content, 'Unknown', null, !initial && newFiles.has(relative) && !previous);
+      if (!previous || previous.hash !== digest(content)) await store.observe(project.id, relative, content, 'Unknown', null, !previous && store.state.seenPaths[project.id][relative] === 'pending-create');
     } catch (error) { if (error.status === 403) throw error; }
   }
 }
