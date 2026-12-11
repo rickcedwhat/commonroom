@@ -49,6 +49,7 @@ $('#app').innerHTML = `
     </header>
     <div class="work-area">
       <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span id="file-count"></span></div><div id="file-tree" class="file-tree"></div></aside>
+      <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
       <main class="main-area">
         <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
         <div id="notice" class="notice hidden" role="status"></div>
@@ -56,6 +57,7 @@ $('#app').innerHTML = `
         <div id="empty-editor" class="empty-editor">Select a file to read and edit local code.<br><span>Comments, questions, and changes stay connected to this project.</span></div>
         <div class="statusbar"><span id="cursor-position">Line 1, Column 1</span><span class="status-spacer"></span><span id="language-label">Text</span><span>⌘⌥M to comment</span></div>
       </main>
+      <div id="panel-resizer" class="pane-resizer" role="separator" aria-label="Resize side panel" aria-orientation="vertical" tabindex="0"></div>
       <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs"><button data-panel="activity" class="selected">Activity</button><button data-panel="threads">Threads</button><button data-panel="context">Context</button></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content"></div></aside>
     </div>
   </div>`;
@@ -68,6 +70,60 @@ const editor = monaco.editor.create($('#editor'), {
   padding: { top: 14, bottom: 14 }, wordWrap: 'off',
 });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => monaco.editor.setTheme(e.matches ? 'vs-dark' : 'vs'));
+
+const workArea = $('.work-area');
+const paneWidths = {
+  explorer: Number(storageGet('commonroom-explorer-width')) || 234,
+  panel: Number(storageGet('commonroom-panel-width')) || 326,
+};
+const preferredWidths = { ...paneWidths };
+const paneLimits = { explorer: [170, 500], panel: [240, 600] };
+function setPaneWidth(pane, width, persist = false) {
+  const [minimum, maximum] = paneLimits[pane];
+  const other = pane === 'explorer' ? ($('#side-panel').classList.contains('collapsed') ? 0 : paneWidths.panel) : paneWidths.explorer;
+  const available = workArea.clientWidth - other - 320 - 10;
+  paneWidths[pane] = Math.max(minimum, Math.min(maximum, available, Math.round(width)));
+  workArea.style.setProperty(`--${pane === 'explorer' ? 'explorer' : 'panel'}-width`, `${paneWidths[pane]}px`);
+  const handle = $(`#${pane === 'explorer' ? 'explorer' : 'panel'}-resizer`);
+  handle.setAttribute('aria-valuemin', String(minimum));
+  handle.setAttribute('aria-valuemax', String(Math.max(minimum, Math.min(maximum, available))));
+  handle.setAttribute('aria-valuenow', String(paneWidths[pane]));
+  if (persist) { preferredWidths[pane] = paneWidths[pane]; storageSet(`commonroom-${pane}-width`, String(paneWidths[pane])); }
+  editor.layout();
+}
+for (const pane of ['explorer', 'panel']) {
+  const handle = $(`#${pane}-resizer`);
+  handle.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || matchMedia('(max-width: 900px)').matches) return;
+    event.preventDefault(); handle.setPointerCapture(event.pointerId);
+    workArea.classList.add('resizing');
+  });
+  handle.addEventListener('pointermove', event => {
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    const rect = workArea.getBoundingClientRect();
+    setPaneWidth(pane, pane === 'explorer' ? event.clientX - rect.left : rect.right - event.clientX);
+  });
+  handle.addEventListener('pointerup', event => {
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    handle.releasePointerCapture(event.pointerId);
+    workArea.classList.remove('resizing');
+    setPaneWidth(pane, paneWidths[pane], true);
+  });
+  handle.addEventListener('lostpointercapture', () => workArea.classList.remove('resizing'));
+  handle.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    const direction = event.key === 'ArrowRight' ? 1 : -1;
+    setPaneWidth(pane, paneWidths[pane] + direction * (pane === 'panel' ? -10 : 10), true);
+  });
+}
+setPaneWidth('explorer', paneWidths.explorer);
+setPaneWidth('panel', paneWidths.panel);
+window.addEventListener('resize', () => {
+  if (matchMedia('(max-width: 900px)').matches) return;
+  setPaneWidth('explorer', preferredWidths.explorer);
+  setPaneWidth('panel', preferredWidths.panel);
+});
 
 function notice(message, type = 'info') {
   const el = $('#notice'); el.textContent = message; el.className = `notice ${type}`;
@@ -178,8 +234,8 @@ function renderPanel() {
     panel.innerHTML = `<div class="panel-section-head"><div><h2>Shared context</h2><p>Project notes visible to you and agents</p></div></div>${state.contextNotes.slice().reverse().map(note => `<div class="context-card"><span class="context-label">${escapeHtml(note.author)} · ${stamp(note.createdAt)}</span><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.text)}</p></div>`).join('') || '<div class="empty-panel">No context notes yet. Add a decision, constraint, or project goal.</div>'}<div class="context-composer"><input id="context-title" maxlength="160" placeholder="Title, such as a decision or constraint" aria-label="Context note title"><textarea id="context-text" placeholder="What should you and the agents remember?" aria-label="Context note text"></textarea><button id="add-context" class="primary-button">Add context</button></div>`;
   }
 }
-function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); renderPanel(); editor.layout(); }
-function hidePanel() { state.panelOpen = false; $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); editor.layout(); }
+function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); renderPanel(); editor.layout(); }
+function hidePanel() { state.panelOpen = false; $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
 async function refreshSide() {
   const projectId = state.project;
   const [threads, events, review, context] = await Promise.all([api(`/api/threads?${projectQuery()}`), api(`/api/events?${projectQuery()}`), api(`/api/review?${projectQuery()}`), api(`/api/context?${projectQuery()}`)]);
