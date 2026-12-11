@@ -56,7 +56,6 @@ async function readText(file) {
   return bytes.toString('utf8');
 }
 async function tree(directory, prefix = '', depth = 0) {
-  if (depth > 5) return [];
   const entries = await fs.readdir(directory, { withFileTypes: true });
   const result = [];
   for (const entry of entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))) {
@@ -64,7 +63,6 @@ async function tree(directory, prefix = '', depth = 0) {
     const relative = path.posix.join(prefix, entry.name);
     if (entry.isDirectory()) result.push({ name: entry.name, path: relative, type: 'directory', children: await tree(path.join(directory, entry.name), relative, depth + 1) });
     else if (entry.isFile() && !entry.name.endsWith('.lock')) result.push({ name: entry.name, path: relative, type: 'file' });
-    if (result.length >= 300) break;
   }
   return result;
 }
