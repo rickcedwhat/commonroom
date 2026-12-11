@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedLines, digest, recordEdit } from '../lib/core.mjs';
+import { changedLines, digest, recordEdit, pendingReviewEvents } from '../lib/core.mjs';
 
 test('immediate undo removes the activity', () => {
   const events = [];
@@ -32,4 +32,15 @@ test('consecutive saves form one activity and preserve original hash', () => {
 
 test('changed line range reports the edited region', () => {
   assert.deepEqual(changedLines('a\nb\nc', 'a\nB\nc'), { startLine: 2, endLine: 2 });
+});
+
+test('review queue includes agent and unknown changes, excluding UI edits', () => {
+  const events = [
+    { id: 'a', kind: 'edit', source: 'agent' },
+    { id: 'checkpoint', kind: 'review' },
+    { id: 'b', kind: 'edit', source: 'ui' },
+    { id: 'c', kind: 'edit', source: 'external' },
+    { id: 'd', kind: 'edit', source: 'agent' },
+  ];
+  assert.deepEqual(pendingReviewEvents(events, 'checkpoint').map(e => e.id), ['c', 'd']);
 });

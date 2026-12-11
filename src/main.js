@@ -83,9 +83,12 @@ function renderProjects() {
   $('#project-select').value = state.project;
 }
 function countFiles(nodes) { return nodes.reduce((n, item) => n + (item.type === 'file' ? 1 : countFiles(item.children || [])), 0); }
+function pendingEvents() {
+  const index = state.reviewedId ? state.events.findIndex(e => e.id === state.reviewedId) : -1;
+  return (index < 0 ? state.events : state.events.slice(0, index)).filter(e => e.kind === 'edit' && e.source !== 'ui');
+}
 function renderTree() {
-  const cutoff = state.reviewedId ? state.events.findIndex(e => e.id === state.reviewedId) : state.events.length;
-  const changed = new Set(state.events.slice(0, cutoff < 0 ? state.events.length : cutoff).filter(e => e.kind === 'edit').map(e => e.path));
+  const changed = new Set(pendingEvents().map(e => e.path));
   function node(item, depth) {
     if (item.type === 'directory') return `<details class="folder" ${depth < 2 ? 'open' : ''}><summary style="--depth:${depth}"><span class="folder-icon">▾</span>${escapeHtml(item.name)}</summary>${(item.children || []).map(child => node(child, depth + 1)).join('')}</details>`;
     return `<button class="tree-file ${item.path === state.file ? 'active' : ''}" data-file="${escapeHtml(item.path)}" style="--depth:${depth}" title="${escapeHtml(item.path)}"><span class="tree-file-name">${escapeHtml(item.name)}</span>${changed.has(item.path) ? '<span class="change-dot" aria-label="Changed since review"></span>' : ''}</button>`;
@@ -99,13 +102,13 @@ function eventSummary(event) {
   if (event.kind === 'context') return `${event.actor} added project context`;
   if (event.kind === 'summary') return event.title;
   if (event.kind === 'review') return 'Cedrick marked the project reviewed';
-  if (event.kind === 'edit') return event.actor === 'Cedrick' ? `Edited ${event.path}` : `${event.actor} edited ${event.path}`;
+  if (event.kind === 'edit') return event.actor === 'Unknown' ? `Unattributed ${event.changeType === 'directory' ? 'directory' : 'change'}: ${event.path}` : event.actor === 'Cedrick' ? `Edited ${event.path}` : `${event.actor} ${event.changeType === 'directory' || event.changeType === 'create' ? 'created' : 'edited'} ${event.path}`;
   if (event.kind === 'thread') return `${event.actor} started a thread`;
   if (event.kind === 'reply') return `${event.actor} replied to a thread`;
   return event.kind;
 }
 function eventCard(event) {
-  return `<button class="event-card" data-event-file="${escapeHtml(event.path || '')}" data-event-line="${event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong>${event.kind === 'summary' ? `<span class="event-description">${escapeHtml(event.description)}</span>` : ''}<small>${event.kind === 'summary' ? 'Agent summary · ' : ''}${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}</small></span></button>`;
+  return `<div class="event-row ${event.actor === 'Unknown' ? 'unattributed' : ''}"><button class="event-card" data-event-file="${escapeHtml(event.path || '')}" data-event-line="${event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong>${event.kind === 'summary' ? `<span class="event-description">${escapeHtml(event.description)}${event.paths?.length > 1 ? ` · ${event.paths.length} files` : ''}</span>` : ''}<small>${event.kind === 'summary' ? 'Agent summary · ' : ''}${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}${event.observedAs ? ' · first observed as Unknown' : ''}</small></span></button>${event.actor === 'Unknown' ? `<button class="unknown-info" title="This change was observed on disk but was not reported through the Commonroom agent bridge. If an agent made it, ask that agent to use the bridge." aria-label="Why is this change Unknown?">ⓘ</button><button class="copy-agent" data-copy-path="${escapeHtml(event.path)}">Copy instructions for agent</button>` : ''}</div>`;
 }
 function visibleEvents(events) {
   const byId = new Map();
@@ -149,11 +152,9 @@ function renderPanel() {
   $('.panel-tabs [data-panel="context"]').classList.toggle('selected', state.panel === 'context');
   const panel = $('#panel-content');
   if (state.panel === 'activity') {
-    const checkpoint = state.reviewedId;
-    const checkpointIndex = checkpoint ? state.events.findIndex(e => e.id === checkpoint) : -1;
-    const recent = checkpointIndex >= 0 ? state.events.slice(0, checkpointIndex) : state.events;
+    const recent = pendingEvents();
     const visible = visibleEvents(recent);
-    panel.innerHTML = `<div class="panel-section-head"><div><h2>Since your review</h2><p>${visible.length} activities across this project</p></div><button class="secondary-button" id="mark-reviewed">Mark reviewed</button></div>${visible.length ? visible.map(eventCard).join('') : '<div class="empty-panel">You are caught up.</div>'}<button class="history-toggle" id="history-toggle">${state.showHistory ? 'Hide earlier activity' : 'Show earlier activity'}</button>${state.showHistory ? visibleEvents(state.events.slice(recent.length, recent.length + 30)).map(eventCard).join('') : ''}`;
+    panel.innerHTML = `<div class="panel-section-head"><div><h2>Review changes</h2><p>${visible.length} agent or unattributed activities</p></div>${visible.length ? '<button class="secondary-button" id="mark-reviewed">Mark reviewed</button>' : ''}</div><div class="bridge-help">Agent bridge: <code>npm run bridge</code> <button id="copy-bridge">Copy setup</button></div>${visible.length ? visible.map(eventCard).join('') : '<div class="empty-panel">You are caught up.</div>'}<button class="history-toggle" id="history-toggle">${state.showHistory ? 'Hide history' : 'Show history'}</button>${state.showHistory ? visibleEvents(state.events.filter(e => !recent.includes(e)).slice(0, 30)).map(eventCard).join('') : ''}`;
   } else if (state.panel === 'threads') {
     const selected = state.threads.find(t => t.id === state.activeThread);
     const threads = currentThreads();
@@ -245,6 +246,15 @@ $('.panel-tabs').addEventListener('click', e => { const panel = e.target.closest
 $('#panel-content').addEventListener('click', async e => {
   const target = e.target.closest('button'); if (!target) return;
   if (target.id === 'mark-reviewed') { await api('/api/review', { method: 'POST', body: JSON.stringify({ project: state.project }) }); await refreshSide(); return; }
+  if (target.classList.contains('unknown-info')) { notice('Observed on disk without an agent bridge report. Ask the agent to use the bridge and report this path.'); return; }
+  if (target.id === 'copy-bridge' || target.dataset.copyPath) {
+    const directory = state.projects.find(p => p.id === state.project)?.directory || state.project;
+    const instructions = target.dataset.copyPath
+      ? `Commonroom observed an unattributed change in ${directory}/${target.dataset.copyPath}. Connect/register the Commonroom MCP bridge (run npm run bridge in the Commonroom project), read this file through Commonroom before editing, start an attributable agent session, report every changed file through report_change, and submit a concise activity summary. Do not claim edits you did not make.`
+      : `Connect the Commonroom MCP bridge by running npm run bridge from the Commonroom project. Open project ${directory}, read files through Commonroom, start an agent session, report every changed file, and submit a concise activity summary.`;
+    try { await navigator.clipboard.writeText(instructions); notice('Agent instructions copied.'); } catch { notice('Could not copy instructions.', 'error'); }
+    return;
+  }
   if (target.id === 'history-toggle') { state.showHistory = !state.showHistory; renderPanel(); return; }
   if (target.id === 'add-context') { const title = $('#context-title')?.value.trim(), text = $('#context-text')?.value.trim(); if (!title || !text) return; try { await api('/api/context', { method: 'POST', body: JSON.stringify({ project: state.project, title, text }) }); await refreshSide(); } catch (error) { notice(error.message, 'error'); } return; }
   if (target.dataset.eventFile) { await openFile(target.dataset.eventFile, Number(target.dataset.eventLine) || 1); if (target.dataset.eventThread) { state.activeThread = target.dataset.eventThread; showPanel('threads'); updateUrl(); } return; }
@@ -288,7 +298,7 @@ async function init() {
     state.reviewedId = '';
     renderProjects(); await loadProject();
     if (qs.get('thread')) { state.activeThread = qs.get('thread'); showPanel('threads'); }
-    setInterval(async () => { if (!state.file || editor.getValue() !== state.savedContent) return; try { const file = await api(`/api/file?${fileQuery(state.file)}`); if (file.hash !== state.hash) { state.hash = file.hash; state.savedContent = file.content; state.loading = true; editor.setValue(file.content); state.loading = false; $('#save-state').textContent = 'Updated on disk'; await refreshSide(); } } catch {} }, 3000);
+    setInterval(async () => { try { const data = await api(`/api/tree?${projectQuery()}`); state.tree = data.tree; state.branch = data.branch; await refreshSide(); if (!state.file || editor.getValue() !== state.savedContent) return; const file = await api(`/api/file?${fileQuery(state.file)}`); if (file.hash !== state.hash) { state.hash = file.hash; state.savedContent = file.content; state.loading = true; editor.setValue(file.content); state.loading = false; $('#save-state').textContent = 'Updated on disk'; await refreshSide(); } } catch {} }, 3000);
   } catch (error) { notice(error.message, 'error'); }
 }
 init();
