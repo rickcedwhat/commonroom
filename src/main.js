@@ -20,7 +20,7 @@ const state = {
   file: qs.get('file') || '', lineTarget: Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], contextNotes: [],
   panel: 'activity', panelOpen: true, threadsScope: 'file', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
-  reviewedId: '', pending: [], showHistory: false, conflict: false,
+  reviewedId: '', pending: [], showHistory: false, conflict: false, tabs: [],
 };
 const $ = selector => document.querySelector(selector);
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -48,7 +48,7 @@ $('#app').innerHTML = `
     <div class="work-area">
       <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span id="file-count"></span></div><div id="file-tree" class="file-tree"></div></aside>
       <main class="main-area">
-        <div class="filebar"><div class="filebar-title"><span class="file-icon">{ }</span><strong id="file-name">Choose a file</strong><span id="file-path"></span></div><span class="filebar-spacer"></span><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
+        <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
         <div id="notice" class="notice hidden" role="status"></div>
         <div id="editor" class="editor" aria-label="Code editor"></div>
         <div id="empty-editor" class="empty-editor">Select a file to read and edit local code.<br><span>Comments, questions, and changes stay connected to this project.</span></div>
@@ -81,6 +81,19 @@ function updateUrl() {
 function renderProjects() {
   $('#project-select').innerHTML = state.projects.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('');
   $('#project-select').value = state.project;
+}
+const tabStorageKey = () => `commonroom-tabs:${state.project}`;
+function activeTab() { return state.tabs.find(tab => tab.path === state.file); }
+function persistTabs() {
+  localStorage.setItem(tabStorageKey(), JSON.stringify({ paths: state.tabs.map(tab => tab.path), active: state.file, positions: Object.fromEntries(state.tabs.filter(tab => tab.position).map(tab => [tab.path, tab.position])) }));
+}
+function renderTabs() {
+  $('#file-tabs').innerHTML = state.tabs.map(tab => {
+    const dirty = tab.model && tab.model.getValue() !== tab.savedContent;
+    const status = tab.conflict ? 'Conflict' : dirty ? 'Unsaved' : '';
+    return `<div class="file-tab ${tab.path === state.file ? 'active' : ''} ${tab.conflict ? 'conflict' : ''}" role="presentation"><button type="button" role="tab" aria-selected="${tab.path === state.file}" data-tab="${escapeHtml(tab.path)}" title="${escapeHtml(tab.path)}"><span class="file-tab-name">${escapeHtml(tab.path.split('/').at(-1))}</span>${status ? `<span class="tab-indicator" title="${status}" aria-label="${status}"></span>` : ''}</button><button type="button" class="tab-close" data-close-tab="${escapeHtml(tab.path)}" aria-label="Close ${escapeHtml(tab.path)}" title="Close ${escapeHtml(tab.path)}">×</button></div>`;
+  }).join('');
+  $('#file-tabs').querySelector('.file-tab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 }
 function countFiles(nodes) { return nodes.reduce((n, item) => n + (item.type === 'file' ? 1 : countFiles(item.children || [])), 0); }
 function pendingEvents() {
@@ -187,19 +200,32 @@ function renderDecorations() {
 }
 async function openFile(file, line = null) {
   if (!file) return;
-  if (editor.getValue() !== state.savedContent && !(await saveFile())) return;
+  if (file === state.file && activeTab()?.model) {
+    if (line) { editor.revealLineInCenter(line); editor.setPosition({ lineNumber: line, column: 1 }); state.lineTarget = line; updateUrl(); }
+    editor.focus(); return;
+  }
+  clearTimeout(state.saveTimer);
+  if (state.file && editor.getValue() !== state.savedContent) await saveFile();
+  const previous = activeTab();
+  if (previous?.model && editor.getModel() === previous.model) { previous.viewState = editor.saveViewState(); previous.position = editor.getPosition(); previous.hash = state.hash; previous.savedContent = state.savedContent; previous.conflict = state.conflict; }
+  let tab = state.tabs.find(item => item.path === file);
   state.loading = true; clearNotice();
   try {
-    const data = await api(`/api/file?${fileQuery(file)}`);
+    if (!tab?.model) {
+      const data = await api(`/api/file?${fileQuery(file)}`);
+      if (!tab) { tab = { path: file }; state.tabs.push(tab); }
+      tab.model = monaco.editor.createModel(data.content, fileLanguage(file), monaco.Uri.parse(`commonroom:///${state.project}/${file}`));
+      tab.hash = data.hash; tab.savedContent = data.content; tab.conflict = false;
+    }
     state.file = file; state.lineTarget = line; state.activeThread = null;
-    state.hash = data.hash; state.savedContent = data.content; state.conflict = false; hoverLine = 0;
-    const model = monaco.editor.createModel(data.content, fileLanguage(file), monaco.Uri.parse(`commonroom:///${state.project}/${file}`));
-    const old = editor.getModel(); editor.setModel(model); old?.dispose();
-    $('#file-name').textContent = file.split('/').at(-1); $('#file-path').textContent = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '';
-    $('#language-label').textContent = fileLanguage(file); $('#save-state').textContent = 'Saved';
+    state.hash = tab.hash; state.savedContent = tab.savedContent; state.conflict = tab.conflict; hoverLine = 0;
+    editor.setModel(tab.model);
+    if (tab.viewState) editor.restoreViewState(tab.viewState);
+    else if (tab.position) editor.setPosition(tab.position);
+    $('#language-label').textContent = fileLanguage(file); $('#save-state').textContent = state.conflict ? 'Conflict' : tab.model.getValue() !== tab.savedContent ? 'Unsaved' : 'Saved';
     $('#empty-editor').classList.add('hidden'); $('#editor').classList.remove('hidden');
     if (line) editor.revealLineInCenter(line), editor.setPosition({ lineNumber: line, column: 1 });
-    updateUrl(); renderTree(); renderPanel(); renderDecorations(); editor.focus();
+    persistTabs(); updateUrl(); renderTabs(); renderTree(); renderPanel(); renderDecorations(); editor.focus();
   } catch (error) { notice(error.message, 'error'); }
   finally { state.loading = false; }
 }
@@ -211,19 +237,23 @@ async function saveFile() {
   try {
     const result = await api('/api/file', { method: 'PUT', body: JSON.stringify({ project: state.project, path: state.file, content, baseHash: state.hash }) });
     state.hash = result.hash; state.savedContent = content; $('#save-state').textContent = 'Saved';
+    const tab = activeTab(); if (tab) { tab.hash = result.hash; tab.savedContent = content; tab.conflict = false; }
+    renderTabs();
     await refreshSide();
     if (editor.getValue() !== content) scheduleSave();
     return true;
   } catch (error) {
     state.conflict = error.status === 409;
+    const tab = activeTab(); if (tab) tab.conflict = state.conflict;
     $('#save-state').textContent = 'Unsaved';
+    renderTabs();
     notice(state.conflict ? 'This file changed on disk while you were editing. Your text is still here. Copy it before reloading the file.' : error.message, 'error');
     return false;
   } finally { state.saving = false; }
 }
-function scheduleSave() { clearTimeout(state.saveTimer); $('#save-state').textContent = 'Editing'; state.saveTimer = setTimeout(saveFile, 650); }
+function scheduleSave() { clearTimeout(state.saveTimer); $('#save-state').textContent = 'Editing'; renderTabs(); state.saveTimer = setTimeout(saveFile, 650); }
 editor.onDidChangeModelContent(() => { if (!state.loading && state.file) scheduleSave(); });
-editor.onDidChangeCursorPosition(e => { $('#cursor-position').textContent = `Line ${e.position.lineNumber}, Column ${e.position.column}`; });
+editor.onDidChangeCursorPosition(e => { $('#cursor-position').textContent = `Line ${e.position.lineNumber}, Column ${e.position.column}`; const tab = activeTab(); if (tab) tab.position = e.position; });
 function openComposer(line = null) {
   if (!state.file) return;
   const selection = editor.getSelection();
@@ -231,6 +261,14 @@ function openComposer(line = null) {
   state.activeThread = null; state.threadsScope = 'file'; showPanel('threads'); $('#comment-input')?.focus();
 }
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyM, () => openComposer());
+function cycleTab(direction) {
+  const index = state.tabs.findIndex(tab => tab.path === state.file);
+  if (index < 0 || state.tabs.length < 2) return;
+  openFile(state.tabs[(index + direction + state.tabs.length) % state.tabs.length].path);
+}
+editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.RightArrow, () => cycleTab(1));
+editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.LeftArrow, () => cycleTab(-1));
+editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyW, () => { if (state.file) closeTab(state.file); });
 editor.onMouseMove(e => {
   const line = e.target.position?.lineNumber || 0;
   if (line !== hoverLine) { hoverLine = line; renderDecorations(); }
@@ -243,11 +281,39 @@ editor.onMouseDown(e => {
     else openComposer(e.target.position?.lineNumber);
   }
 });
+async function closeTab(file) {
+  const index = state.tabs.findIndex(tab => tab.path === file);
+  if (index < 0) return;
+  const tab = state.tabs[index];
+  if (file === state.file) {
+    clearTimeout(state.saveTimer);
+    if (editor.getValue() !== state.savedContent) await saveFile();
+  }
+  if (tab.model && tab.model.getValue() !== tab.savedContent && !confirm(`Discard unsaved changes in ${file}?`)) return;
+  const wasActive = file === state.file;
+  if (wasActive) { editor.setModel(null); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false; state.lineTarget = null; }
+  tab.model?.dispose(); state.tabs.splice(index, 1);
+  if (wasActive) {
+    const next = state.tabs[Math.min(index, state.tabs.length - 1)];
+    if (next) await openFile(next.path);
+    else { $('#editor').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; renderTree(); renderPanel(); updateUrl(); }
+  }
+  persistTabs(); renderTabs();
+}
 $('#panel-close').onclick = hidePanel;
 $('#panel-open').onclick = () => showPanel(state.panel);
 $('#questions-shortcut').onclick = () => { state.activeThread = null; state.anchor = null; state.threadsScope = 'all'; showPanel('threads'); };
-$('#project-select').onchange = async e => { if (editor.getValue() !== state.savedContent && !(await saveFile())) { e.target.value = state.project; return; } state.project = e.target.value; state.file = ''; state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; localStorage.setItem('commonroom-project', state.project); await loadProject(); };
+$('#project-select').onchange = async e => {
+  clearTimeout(state.saveTimer);
+  if (state.file && editor.getValue() !== state.savedContent) await saveFile();
+  if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
+  const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
+  editor.setModel(null); for (const tab of state.tabs) tab.model?.dispose();
+  state.tabs = []; state.project = e.target.value; state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
+  state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; localStorage.setItem('commonroom-project', state.project); await loadProject();
+};
 $('#file-tree').addEventListener('click', e => { const file = e.target.closest('[data-file]')?.dataset.file; if (file) { $('.explorer').classList.remove('mobile-open'); openFile(file); } });
+$('#file-tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]')?.dataset.closeTab; if (close) { closeTab(close); return; } const file = e.target.closest('[data-tab]')?.dataset.tab; if (file) openFile(file); });
 $('#files-toggle').onclick = () => $('.explorer').classList.toggle('mobile-open');
 $('.panel-tabs').addEventListener('click', e => { const panel = e.target.closest('[data-panel]')?.dataset.panel; if (panel) { state.activeThread = null; if (panel === 'threads') state.threadsScope = 'file'; showPanel(panel); updateUrl(); } });
 $('#panel-content').addEventListener('click', async e => {
@@ -287,17 +353,26 @@ $('#panel-content').addEventListener('click', async e => {
 async function loadProject() {
   try {
     const data = await api(`/api/tree?${projectQuery()}`); state.tree = data.tree; state.branch = data.branch; renderTree();
+    const allFiles = (items) => items.flatMap(item => item.type === 'file' ? [item.path] : allFiles(item.children || []));
+    const available = new Set(allFiles(state.tree));
+    let stored = {};
+    const storedRaw = localStorage.getItem(tabStorageKey());
+    try { stored = JSON.parse(storedRaw || '{}'); } catch {}
+    state.tabs = (Array.isArray(stored.paths) ? stored.paths : []).filter(file => available.has(file)).map(file => ({ path: file, position: stored.positions?.[file] || null }));
+    if (state.file && !available.has(state.file)) state.file = '';
+    if (!state.file) state.file = available.has(stored.active) ? stored.active : state.tabs[0]?.path || '';
+    renderTabs();
     await refreshSide(); updateUrl();
     if (state.file) await openFile(state.file, state.lineTarget);
-    else {
-      const allFiles = (items) => items.flatMap(item => item.type === 'file' ? [item.path] : allFiles(item.children || []));
+    else if (!storedRaw) {
       const files = allFiles(state.tree).filter(file => !file.split('/').some(part => part.startsWith('.')));
       const first = ['README.md', 'src/App.tsx', 'src/App.jsx', 'src/main.tsx', 'src/main.jsx'].find(file => files.includes(file))
         || files.find(file => /\.(tsx?|jsx?|mjs|py|md|css|html|json)$/.test(file));
       if (first) await openFile(first);
-    }
+    } else { $('#editor').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; }
   } catch (error) { notice(error.message, 'error'); }
 }
+window.addEventListener('beforeunload', () => { const tab = activeTab(); if (tab) { tab.position = editor.getPosition(); persistTabs(); } });
 async function init() {
   try {
     if (window.innerWidth < 900) hidePanel();
@@ -306,7 +381,7 @@ async function init() {
     state.reviewedId = '';
     renderProjects(); await loadProject();
     if (qs.get('thread')) { state.activeThread = qs.get('thread'); showPanel('threads'); }
-    setInterval(async () => { try { const data = await api(`/api/tree?${projectQuery()}`); state.tree = data.tree; state.branch = data.branch; await refreshSide(); if (!state.file || editor.getValue() !== state.savedContent) return; const file = await api(`/api/file?${fileQuery(state.file)}`); if (file.hash !== state.hash) { state.hash = file.hash; state.savedContent = file.content; state.loading = true; editor.setValue(file.content); state.loading = false; $('#save-state').textContent = 'Updated on disk'; await refreshSide(); } } catch {} }, 3000);
+    setInterval(async () => { try { const data = await api(`/api/tree?${projectQuery()}`); state.tree = data.tree; state.branch = data.branch; await refreshSide(); if (!state.file || editor.getValue() !== state.savedContent) return; const file = await api(`/api/file?${fileQuery(state.file)}`); if (file.hash !== state.hash) { state.hash = file.hash; state.savedContent = file.content; state.loading = true; editor.setValue(file.content); state.loading = false; const tab = activeTab(); if (tab) { tab.hash = file.hash; tab.savedContent = file.content; tab.conflict = false; } $('#save-state').textContent = 'Updated on disk'; renderTabs(); await refreshSide(); } } catch {} }, 3000);
   } catch (error) { notice(error.message, 'error'); }
 }
 init();
