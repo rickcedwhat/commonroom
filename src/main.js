@@ -247,7 +247,8 @@ function renderReviewDecorations() {
       button.textContent = `${expanded ? 'Hide' : 'Show'} ${hunk.removed.length} removed ${hunk.removed.length === 1 ? 'line' : 'lines'} · ${attribution}`;
       node.append(button);
       if (expanded) { const code = document.createElement('pre'); code.textContent = hunk.removed.join('\n'); node.append(code); }
-      reviewZones.push(accessor.addZone({ afterLineNumber: Math.min(Math.max(0, hunk.newStart - 1), model.getLineCount()), heightInPx: expanded ? 40 + Math.min(hunk.removed.length, 12) * 22 : 25, domNode: node, suppressMouseDown: true }));
+      const expandedHeight = 25 + Math.min(14 + hunk.removed.length * 22 + 18, 264);
+      reviewZones.push(accessor.addZone({ afterLineNumber: Math.min(Math.max(0, hunk.newStart - 1), model.getLineCount()), heightInPx: expanded ? expandedHeight : 25, domNode: node, suppressMouseDown: true }));
     }
   });
   $('#review-status').textContent = !diff ? '' : !diff.available ? 'Earlier diff unavailable' : diff.hunks.length ? `${diff.hunks.length} review ${diff.hunks.length === 1 ? 'change' : 'changes'}` : '';
