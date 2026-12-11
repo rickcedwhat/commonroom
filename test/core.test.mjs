@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { changedLines, digest, recordEdit, pendingReviewEvents } from '../lib/core.mjs';
+import { StateStore } from '../lib/state.mjs';
 
 test('immediate undo removes the activity', () => {
   const events = [];
@@ -43,4 +47,22 @@ test('review queue includes agent and unknown changes, excluding UI edits', () =
     { id: 'd', kind: 'edit', source: 'agent' },
   ];
   assert.deepEqual(pendingReviewEvents(events, 'checkpoint').map(e => e.id), ['c', 'd']);
+});
+
+test('first read is a baseline; a discovered new path is a creation', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'commonroom-test-'));
+  try {
+    const store = new StateStore(path.join(directory, 'state.json'));
+    await store.observe('p', 'existing.ts', 'old');
+    assert.equal(store.state.events.length, 0);
+    await store.observe('p', 'existing.ts', 'changed');
+    await store.observe('p', 'new.ts', 'new', 'Unknown', null, true);
+    assert.deepEqual(store.state.events.map(e => e.changeType), ['edit', 'create']);
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('pending review selection reaches past a bounded history page', () => {
+  const events = [{ id: 'unknown', kind: 'edit', source: 'external' }];
+  for (let i = 0; i < 101; i++) events.push({ id: `ui-${i}`, kind: 'edit', source: 'ui' });
+  assert.deepEqual(pendingReviewEvents(events, null).map(e => e.id), ['unknown']);
 });

@@ -17,7 +17,6 @@ const port = Number(process.env.PORT || 4011);
 const host = '127.0.0.1';
 const dashboardConfig = process.env.LOCAL_DEV_DASHBOARD_CONFIG || path.join(os.homedir(), 'Documents/Projects/local-dev-dashboard/projects.json');
 const ignored = new Set(['.git', 'node_modules', 'dist', '.next', '.commonroom', 'coverage']);
-const scannedProjects = new Set();
 
 function fail(status, message) { const error = new Error(message); error.status = status; throw error; }
 function json(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); }
@@ -74,7 +73,7 @@ async function scanProject(project, nodes) {
   const directories = [];
   const visit = items => { for (const item of items) { if (item.type === 'directory') { directories.push(item.path); visit(item.children || []); } else files.push(item.path); } };
   visit(nodes);
-  const initial = !scannedProjects.has(project.id);
+  const initial = !store.state.scannedProjects?.[project.id];
   if (directories.some(relative => !store.state.snapshots[store.key(project.id, `${relative}/`)])) await store.update(state => {
     for (const relative of directories) {
       const key = store.key(project.id, `${relative}/`);
@@ -84,14 +83,14 @@ async function scanProject(project, nodes) {
       }
     }
   });
-  for (const relative of files.slice(0, 600)) {
+  for (const relative of files) {
     try {
       const content = await readText(await safeFile(project, relative));
       const previous = store.state.snapshots[store.key(project.id, relative)];
-      if (!previous || previous.hash !== digest(content)) await store.observe(project.id, relative, content, 'Unknown', null, initial && !previous);
+      if (!previous || previous.hash !== digest(content)) await store.observe(project.id, relative, content, 'Unknown', null, !initial && !previous);
     } catch (error) { if (error.status === 403) throw error; }
   }
-  scannedProjects.add(project.id);
+  if (initial) await store.update(state => { (state.scannedProjects ||= {})[project.id] = true; });
 }
 async function gitBranch(directory) {
   try { return (await execFileAsync('git', ['branch', '--show-current'], { cwd: directory, timeout: 2500 })).stdout.trim(); }
@@ -112,7 +111,7 @@ async function api(req, res, url) {
     const project = await projectFor(projectId);
     const relative = url.searchParams.get('path');
     const content = await readText(await safeFile(project, relative));
-    const hash = await store.observe(project.id, relative, content);
+    const hash = await store.observe(project.id, relative, content, 'Unknown', null, Boolean(store.state.scannedProjects?.[project.id]));
     return json(res, 200, { path: relative, content, hash });
   }
   if (route === '/api/file' && req.method === 'PUT') {
@@ -134,7 +133,8 @@ async function api(req, res, url) {
   if (route === '/api/review' && req.method === 'GET') {
     await projectFor(projectId);
     const checkpoint = store.state.checkpoints[projectId] || null;
-    return json(res, 200, { checkpoint, pendingCount: pendingReviewEvents(store.state.events.filter(e => e.projectId === projectId), checkpoint?.id).length });
+    const pending = pendingReviewEvents(store.state.events.filter(e => e.projectId === projectId), checkpoint?.id);
+    return json(res, 200, { checkpoint, pendingCount: pending.length, pending });
   }
   if (route === '/api/review' && req.method === 'POST') {
     const data = await body(req); await projectFor(data.project);
@@ -217,7 +217,8 @@ async function api(req, res, url) {
       afterHash = 'directory';
     }
     await store.update(state => {
-      const latest = [...state.events].reverse().find(e => e.projectId === project.id && e.path === data.path && e.afterHash === afterHash && e.actor === 'Unknown');
+      const latestForPath = [...state.events].reverse().find(e => e.projectId === project.id && e.path === data.path && e.kind === 'edit');
+      const latest = latestForPath?.afterHash === afterHash && latestForPath.actor === 'Unknown' ? latestForPath : null;
       if (latest) { latest.observedAs = 'Unknown'; latest.actor = session.agent; latest.source = 'agent'; latest.sessionId = session.id; latest.reportedAt = new Date().toISOString(); }
       else {
         const previous = state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)];

@@ -20,7 +20,7 @@ const state = {
   file: qs.get('file') || '', lineTarget: Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], contextNotes: [],
   panel: 'activity', panelOpen: true, threadsScope: 'file', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
-  reviewedId: '', showHistory: false, conflict: false,
+  reviewedId: '', pending: [], showHistory: false, conflict: false,
 };
 const $ = selector => document.querySelector(selector);
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -84,13 +84,13 @@ function renderProjects() {
 }
 function countFiles(nodes) { return nodes.reduce((n, item) => n + (item.type === 'file' ? 1 : countFiles(item.children || [])), 0); }
 function pendingEvents() {
-  const index = state.reviewedId ? state.events.findIndex(e => e.id === state.reviewedId) : -1;
-  return (index < 0 ? state.events : state.events.slice(0, index)).filter(e => e.kind === 'edit' && e.source !== 'ui');
+  return state.pending;
 }
 function renderTree() {
+  const expanded = new Map([...document.querySelectorAll('#file-tree details.folder')].map(el => [el.dataset.folder, el.open]));
   const changed = new Set(pendingEvents().map(e => e.path));
   function node(item, depth) {
-    if (item.type === 'directory') return `<details class="folder" ${depth < 2 ? 'open' : ''}><summary style="--depth:${depth}"><span class="folder-icon">▾</span>${escapeHtml(item.name)}</summary>${(item.children || []).map(child => node(child, depth + 1)).join('')}</details>`;
+    if (item.type === 'directory') return `<details class="folder" data-folder="${escapeHtml(item.path)}" ${expanded.has(item.path) ? expanded.get(item.path) ? 'open' : '' : depth < 2 ? 'open' : ''}><summary style="--depth:${depth}"><span class="folder-icon">▾</span>${escapeHtml(item.name)}</summary>${(item.children || []).map(child => node(child, depth + 1)).join('')}</details>`;
     return `<button class="tree-file ${item.path === state.file ? 'active' : ''}" data-file="${escapeHtml(item.path)}" style="--depth:${depth}" title="${escapeHtml(item.path)}"><span class="tree-file-name">${escapeHtml(item.name)}</span>${changed.has(item.path) ? '<span class="change-dot" aria-label="Changed since review"></span>' : ''}</button>`;
   }
   $('#file-tree').innerHTML = state.tree.map(item => node(item, 0)).join('');
@@ -108,7 +108,7 @@ function eventSummary(event) {
   return event.kind;
 }
 function eventCard(event) {
-  return `<div class="event-row ${event.actor === 'Unknown' ? 'unattributed' : ''}"><button class="event-card" data-event-file="${escapeHtml(event.path || '')}" data-event-line="${event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong>${event.kind === 'summary' ? `<span class="event-description">${escapeHtml(event.description)}${event.paths?.length > 1 ? ` · ${event.paths.length} files` : ''}</span>` : ''}<small>${event.kind === 'summary' ? 'Agent summary · ' : ''}${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}${event.observedAs ? ' · first observed as Unknown' : ''}</small></span></button>${event.actor === 'Unknown' ? `<button class="unknown-info" title="This change was observed on disk but was not reported through the Commonroom agent bridge. If an agent made it, ask that agent to use the bridge." aria-label="Why is this change Unknown?">ⓘ</button><button class="copy-agent" data-copy-path="${escapeHtml(event.path)}">Copy instructions for agent</button>` : ''}</div>`;
+  return `<div class="event-row ${event.actor === 'Unknown' ? 'unattributed' : ''}"><button class="event-card" data-event-file="${event.changeType === 'directory' ? '' : escapeHtml(event.path || '')}" data-event-directory="${event.changeType === 'directory' ? escapeHtml(event.path) : ''}" data-event-line="${event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong>${event.kind === 'summary' ? `<span class="event-description">${escapeHtml(event.description)}${event.paths?.length > 1 ? ` · ${event.paths.length} files` : ''}</span>` : ''}<small>${event.kind === 'summary' ? 'Agent summary · ' : ''}${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}${event.observedAs ? ' · first observed as Unknown' : ''}</small></span></button>${event.actor === 'Unknown' ? `<button class="unknown-info" title="This change was observed on disk but was not reported through the Commonroom agent bridge. If an agent made it, ask that agent to use the bridge." aria-label="Why is this change Unknown?">ⓘ</button><button class="copy-agent" data-copy-path="${escapeHtml(event.path)}">Copy instructions for agent</button>` : ''}</div>`;
 }
 function visibleEvents(events) {
   const byId = new Map();
@@ -116,7 +116,7 @@ function visibleEvents(events) {
   const shown = new Set();
   return events.flatMap(event => {
     const summary = byId.get(event.id);
-    if (!summary) return [event];
+    if (!summary || event.actor === 'Unknown') return [event];
     if (shown.has(summary.id)) return [];
     shown.add(summary.id);
     return [{ ...summary, kind: 'summary' }];
@@ -167,9 +167,15 @@ function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#sid
 function hidePanel() { state.panelOpen = false; $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); editor.layout(); }
 async function refreshSide() {
   const [threads, events, review, context] = await Promise.all([api(`/api/threads?${projectQuery()}`), api(`/api/events?${projectQuery()}`), api(`/api/review?${projectQuery()}`), api(`/api/context?${projectQuery()}`)]);
+  const draftIds = ['comment-input', 'reply-input', 'context-title', 'context-text'];
+  const drafts = Object.fromEntries(draftIds.map(id => [id, document.getElementById(id)?.value]));
+  const focusedId = draftIds.includes(document.activeElement?.id) ? document.activeElement.id : null;
+  const selection = focusedId ? { start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : null;
   state.threads = threads.threads; state.events = events.events; state.summaries = events.summaries || []; state.contextNotes = context.notes;
-  state.reviewedId = review.checkpoint?.id || '';
+  state.reviewedId = review.checkpoint?.id || ''; state.pending = review.pending || [];
   renderQuestionsCount(); renderPanel(); renderTree(); renderDecorations();
+  for (const [id, value] of Object.entries(drafts)) if (value !== undefined && document.getElementById(id)) document.getElementById(id).value = value;
+  if (focusedId && document.getElementById(focusedId)) { const input = document.getElementById(focusedId); input.focus(); input.setSelectionRange(selection.start, selection.end); }
 }
 let decorations = [];
 let hoverLine = 0;
@@ -182,9 +188,10 @@ function renderDecorations() {
 async function openFile(file, line = null) {
   if (!file) return;
   if (editor.getValue() !== state.savedContent && !(await saveFile())) return;
-  state.loading = true; state.file = file; state.lineTarget = line; state.activeThread = null; clearNotice();
+  state.loading = true; clearNotice();
   try {
     const data = await api(`/api/file?${fileQuery(file)}`);
+    state.file = file; state.lineTarget = line; state.activeThread = null;
     state.hash = data.hash; state.savedContent = data.content; state.conflict = false; hoverLine = 0;
     const model = monaco.editor.createModel(data.content, fileLanguage(file), monaco.Uri.parse(`commonroom:///${state.project}/${file}`));
     const old = editor.getModel(); editor.setModel(model); old?.dispose();
@@ -257,6 +264,7 @@ $('#panel-content').addEventListener('click', async e => {
   }
   if (target.id === 'history-toggle') { state.showHistory = !state.showHistory; renderPanel(); return; }
   if (target.id === 'add-context') { const title = $('#context-title')?.value.trim(), text = $('#context-text')?.value.trim(); if (!title || !text) return; try { await api('/api/context', { method: 'POST', body: JSON.stringify({ project: state.project, title, text }) }); await refreshSide(); } catch (error) { notice(error.message, 'error'); } return; }
+  if (target.dataset.eventDirectory) { const folder = [...document.querySelectorAll('#file-tree details.folder')].find(el => el.dataset.folder === target.dataset.eventDirectory); if (folder) { folder.open = true; folder.scrollIntoView({ block: 'nearest' }); } return; }
   if (target.dataset.eventFile) { await openFile(target.dataset.eventFile, Number(target.dataset.eventLine) || 1); if (target.dataset.eventThread) { state.activeThread = target.dataset.eventThread; showPanel('threads'); updateUrl(); } return; }
   if (target.dataset.thread) { const thread = state.threads.find(t => t.id === target.dataset.thread); if (thread) await openFile(thread.path, thread.anchor.line); state.activeThread = target.dataset.thread; showPanel('threads'); updateUrl(); return; }
   if (target.hasAttribute('data-back-threads')) { state.activeThread = null; showPanel('threads'); updateUrl(); return; }
