@@ -89,13 +89,15 @@ async function scanProject(project, nodes) {
       }
     }
   });
+  const observations = [];
   for (const relative of files) {
     try {
       const content = await readText(await safeFile(project, relative));
       const previous = store.state.snapshots[store.key(project.id, relative)];
-      if (!previous || previous.hash !== digest(content) || previous.content === undefined) await store.observe(project.id, relative, content, 'Unknown', null, !previous && store.state.seenPaths[project.id][relative] === 'pending-create');
+      if (!previous || previous.hash !== digest(content) || previous.content === undefined) observations.push({ relative, content, created: !previous && store.state.seenPaths[project.id][relative] === 'pending-create' });
     } catch (error) { if (error.status === 403) throw error; }
   }
+  await store.observeMany(project.id, observations);
 }
 async function gitBranch(directory) {
   try { return (await execFileAsync('git', ['branch', '--show-current'], { cwd: directory, timeout: 2500 })).stdout.trim(); }
@@ -153,7 +155,8 @@ async function api(req, res, url) {
     const actors = [...new Set(pending.map(event => event.actor))];
     const firstPendingIndex = events.findIndex(event => event.id === pending[0]?.id);
     const includesUiEdits = firstPendingIndex >= 0 && events.slice(firstPendingIndex + 1).some(event => event.kind === 'edit' && event.path === relative && event.source === 'ui');
-    return json(res, 200, { path: relative, currentHash, available: pending.length === 0 || typeof base === 'string', actors, includesUiEdits, hunks: pending.length && typeof base === 'string' ? lineDiff(base, content) : [] });
+    const hunks = pending.length && typeof base === 'string' ? lineDiff(base, content) : [];
+    return json(res, 200, { path: relative, currentHash, available: pending.length === 0 || hunks !== null && typeof base === 'string', actors, includesUiEdits, hunks: hunks || [] });
   }
   if (route === '/api/review' && req.method === 'POST') {
     const data = await body(req); await projectFor(data.project);
@@ -242,8 +245,9 @@ async function api(req, res, url) {
       else {
         const previous = state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)];
         if (!previous || previous.hash !== afterHash) {
-          if (afterHash !== 'directory') store.captureReviewBase(state, project.id, data.path, !previous);
+          if (afterHash !== 'directory') store.captureReviewBase(state, project.id, data.path, !previous && state.seenPaths?.[project.id]?.[data.path] === 'pending-create');
           recordEdit(state.events, { projectId: project.id, path: data.path, actor: session.agent, source: 'agent', sessionId: session.id, beforeHash: previous?.hash || null, afterHash, changeType: afterHash === 'directory' ? 'directory' : previous ? 'edit' : 'create' });
+          if (afterHash !== 'directory' && !pendingReviewEvents(state.events.filter(event => event.projectId === project.id), state.checkpoints[project.id]?.id).some(event => event.path === data.path)) delete state.reviewBases[project.id][data.path];
         }
       }
       state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)] = { hash: afterHash, content: fileContent, observedAt: new Date().toISOString() };

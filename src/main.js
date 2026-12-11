@@ -203,6 +203,12 @@ document.addEventListener('pointerdown', event => {
   const button = event.target.closest?.('.review-removed-toggle');
   if (!button) return;
   event.preventDefault(); event.stopPropagation();
+  button.click();
+}, true);
+document.addEventListener('click', event => {
+  const button = event.target.closest?.('.review-removed-toggle');
+  if (!button) return;
+  event.preventDefault(); event.stopPropagation();
   const key = button.dataset.reviewKey;
   reviewExpanded.has(key) ? reviewExpanded.delete(key) : reviewExpanded.add(key);
   renderReviewDecorations();
@@ -214,7 +220,7 @@ function renderDecorations() {
   decorations = editor.deltaDecorations(decorations, markers);
 }
 function renderReviewDecorations() {
-  const diff = state.reviewDiff?.path === state.file && state.reviewDiff.currentHash === activeTab()?.hash ? state.reviewDiff : null;
+  const diff = state.reviewDiff?.path === state.file && state.reviewDiff.currentHash === activeTab()?.hash && editor.getModel()?.getValue() === activeTab()?.savedContent ? state.reviewDiff : null;
   const model = editor.getModel();
   const markers = [];
   if (diff?.available && model) {
@@ -241,7 +247,7 @@ function renderReviewDecorations() {
       button.textContent = `${expanded ? 'Hide' : 'Show'} ${hunk.removed.length} removed ${hunk.removed.length === 1 ? 'line' : 'lines'} · ${attribution}`;
       node.append(button);
       if (expanded) { const code = document.createElement('pre'); code.textContent = hunk.removed.join('\n'); node.append(code); }
-      reviewZones.push(accessor.addZone({ afterLineNumber: Math.min(Math.max(0, hunk.newStart - 1), model.getLineCount()), heightInPx: expanded ? 28 + Math.min(hunk.removed.length, 12) * 22 : 25, domNode: node, suppressMouseDown: true }));
+      reviewZones.push(accessor.addZone({ afterLineNumber: Math.min(Math.max(0, hunk.newStart - 1), model.getLineCount()), heightInPx: expanded ? 40 + Math.min(hunk.removed.length, 12) * 22 : 25, domNode: node, suppressMouseDown: true }));
     }
   });
   $('#review-status').textContent = !diff ? '' : !diff.available ? 'Earlier diff unavailable' : diff.hunks.length ? `${diff.hunks.length} review ${diff.hunks.length === 1 ? 'change' : 'changes'}` : '';
@@ -327,7 +333,7 @@ async function saveFile() {
   } finally { state.saving = false; }
 }
 function scheduleSave() { clearTimeout(state.saveTimer); $('#save-state').textContent = 'Editing'; renderTabs(); state.saveTimer = setTimeout(saveFile, 650); }
-editor.onDidChangeModelContent(() => { if (!state.loading && state.file) scheduleSave(); });
+editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { renderReviewDecorations(); scheduleSave(); } });
 editor.onDidChangeCursorPosition(e => { $('#cursor-position').textContent = `Line ${e.position.lineNumber}, Column ${e.position.column}`; const tab = activeTab(); if (tab) tab.position = e.position; });
 function openComposer(line = null) {
   if (!state.file) return;
