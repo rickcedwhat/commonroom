@@ -198,6 +198,7 @@ let decorations = [];
 let hoverLine = 0;
 let reviewDecorations = [];
 let reviewZones = [];
+let reviewObservers = [];
 const reviewExpanded = new Set();
 document.addEventListener('pointerdown', event => {
   const button = event.target.closest?.('.review-removed-toggle');
@@ -232,6 +233,8 @@ function renderReviewDecorations() {
     }
   }
   reviewDecorations = editor.deltaDecorations(reviewDecorations, markers);
+  for (const observer of reviewObservers) observer.disconnect();
+  reviewObservers = [];
   editor.changeViewZones(accessor => {
     for (const id of reviewZones) accessor.removeZone(id);
     reviewZones = [];
@@ -246,9 +249,22 @@ function renderReviewDecorations() {
       button.dataset.reviewKey = key;
       button.textContent = `${expanded ? 'Hide' : 'Show'} ${hunk.removed.length} removed ${hunk.removed.length === 1 ? 'line' : 'lines'} · ${attribution}`;
       node.append(button);
-      if (expanded) { const code = document.createElement('pre'); code.textContent = hunk.removed.join('\n'); node.append(code); }
-      const expandedHeight = 25 + Math.min(14 + hunk.removed.length * 22 + 18, 264);
-      reviewZones.push(accessor.addZone({ afterLineNumber: Math.min(Math.max(0, hunk.newStart - 1), model.getLineCount()), heightInPx: expanded ? expandedHeight : 25, domNode: node, suppressMouseDown: true }));
+      if (expanded) {
+        const code = document.createElement('pre'); code.textContent = hunk.removed.join('\n'); node.append(code);
+        const scroll = document.createElement('input'); scroll.type = 'range'; scroll.className = 'review-removed-scroll';
+        scroll.min = '0'; scroll.max = '1000'; scroll.value = '0'; scroll.setAttribute('aria-label', 'Scroll removed code horizontally');
+        scroll.addEventListener('input', () => { code.scrollLeft = (code.scrollWidth - code.clientWidth) * Number(scroll.value) / 1000; });
+        code.addEventListener('scroll', () => { const max = code.scrollWidth - code.clientWidth; scroll.value = max ? String(Math.round(code.scrollLeft / max * 1000)) : '0'; });
+        node.append(scroll);
+        const observer = new ResizeObserver(() => {
+          if (!node.isConnected) { observer.disconnect(); return; }
+          scroll.hidden = code.scrollWidth <= code.clientWidth;
+        });
+        observer.observe(code);
+        reviewObservers.push(observer);
+      }
+      const expandedHeight = 25 + Math.min(14 + hunk.removed.length * 22, 246) + 18;
+      reviewZones.push(accessor.addZone({ afterLineNumber: Math.min(Math.max(0, hunk.newStart - 1), model.getLineCount()), heightInPx: expanded ? expandedHeight : 25, domNode: node }));
     }
   });
   $('#review-status').textContent = !diff ? '' : !diff.available ? 'Earlier diff unavailable' : diff.hunks.length ? `${diff.hunks.length} review ${diff.hunks.length === 1 ? 'change' : 'changes'}` : '';
