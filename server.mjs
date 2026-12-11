@@ -71,7 +71,14 @@ async function scanProject(project, nodes) {
   const directories = [];
   const visit = items => { for (const item of items) { if (item.type === 'directory') { directories.push(item.path); visit(item.children || []); } else files.push(item.path); } };
   visit(nodes);
-  const initial = !store.state.scannedProjects?.[project.id];
+  const initial = !store.state.scannedProjects?.[project.id] || !store.state.seenPaths?.[project.id];
+  const seen = store.state.seenPaths?.[project.id] || {};
+  const newFiles = new Set(files.filter(relative => !seen[relative]));
+  if (newFiles.size || initial) await store.update(state => {
+    const paths = (state.seenPaths ||= {})[project.id] ||= {};
+    for (const relative of files) paths[relative] = true;
+    (state.scannedProjects ||= {})[project.id] = true;
+  });
   if (directories.some(relative => !store.state.snapshots[store.key(project.id, `${relative}/`)])) await store.update(state => {
     for (const relative of directories) {
       const key = store.key(project.id, `${relative}/`);
@@ -85,10 +92,9 @@ async function scanProject(project, nodes) {
     try {
       const content = await readText(await safeFile(project, relative));
       const previous = store.state.snapshots[store.key(project.id, relative)];
-      if (!previous || previous.hash !== digest(content)) await store.observe(project.id, relative, content, 'Unknown', null, !initial && !previous);
+      if (!previous || previous.hash !== digest(content)) await store.observe(project.id, relative, content, 'Unknown', null, !initial && newFiles.has(relative) && !previous);
     } catch (error) { if (error.status === 403) throw error; }
   }
-  if (initial) await store.update(state => { (state.scannedProjects ||= {})[project.id] = true; });
 }
 async function gitBranch(directory) {
   try { return (await execFileAsync('git', ['branch', '--show-current'], { cwd: directory, timeout: 2500 })).stdout.trim(); }

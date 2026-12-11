@@ -13,7 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 class RouteTests(unittest.TestCase):
-    def test_tree_scan_baselines_301st_existing_file(self):
+    def test_scan_distinguishes_existing_unreadable_and_new_files(self):
         with tempfile.TemporaryDirectory(prefix="commonroom-route-") as temp:
             directory = pathlib.Path(temp)
             project = directory / "project"
@@ -21,6 +21,7 @@ class RouteTests(unittest.TestCase):
             for index in range(301):
                 (project / f"file-{index:03}.ts").write_text(f"const n = {index};\n")
             (project / "notes.lock").write_text("existing lock file\n")
+            (project / "later.ts").write_bytes(b"\x00binary for first scan")
             config = directory / "projects.json"
             config.write_text(json.dumps({"projects": [{"id": "scan-test", "name": "Scan test", "directory": str(project)}]}))
             with socket.socket() as sock:
@@ -43,10 +44,15 @@ class RouteTests(unittest.TestCase):
                         time.sleep(0.1)
                 else:
                     self.fail("server did not start")
-                self.assertEqual(len(get("/api/tree?project=scan-test")["tree"]), 301)
+                self.assertEqual(len(get("/api/tree?project=scan-test")["tree"]), 302)
                 get("/api/file?project=scan-test&path=file-300.ts")
                 get("/api/file?project=scan-test&path=notes.lock")
+                (project / "later.ts").write_text("const readable = true;\n")
+                get("/api/file?project=scan-test&path=later.ts")
                 self.assertEqual(get("/api/review?project=scan-test")["pendingCount"], 0)
+                (project / "new.ts").write_text("const created = true;\n")
+                get("/api/file?project=scan-test&path=new.ts")
+                self.assertEqual(get("/api/review?project=scan-test")["pendingCount"], 1)
             finally:
                 server.terminate()
                 server.wait(timeout=5)
