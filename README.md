@@ -18,6 +18,7 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 - Questions remain open until resolved. Agent replies can carry a Codex chat ID, so the IDE thread and chat can refer to the same answer.
 - The Context pane holds project decisions, goals, and constraints that the agent API returns alongside open questions.
 - The Activity pane shows changes since the project review checkpoint. Mark reviewed to make a new shared checkpoint. The side pane can be hidden to give the editor more room.
+- Pending agent and Unknown edits shade added lines green in the editor. A red bar at each deletion expands to show the removed text; the shading clears when the project is marked reviewed. Older activity recorded before Commonroom stored review baselines is labeled as unavailable.
 - Consecutive UI saves of the same file form one activity. If the latest activity is immediately undone back to its original content within 10 seconds, it disappears. A comment, review, or agent action between the edit and undo keeps both edits in the trail.
 
 ## Agent bridge
@@ -46,4 +47,4 @@ The current UI handles `project`, `file`, and `thread`; line navigation is avail
 
 ## Current scope
 
-State lives in ignored `.commonroom/state.json`, while source files remain in their original repositories. The app reads and writes existing text files up to 1 MB. Symbol anchors follow a declaration when it has one unambiguous match in the file; uncertain anchors are flagged in stored state. The app currently observes external file changes for the open file when it polls and for files explicitly reported by an agent. Agent summaries replace grouped raw edits in the activity view without deleting those edit records. Full diff views, new file creation, and Codex companion cards that invoke the MCP bridge are next steps.
+State lives in ignored `.commonroom/state.json`, while source files remain in their original repositories. The app reads and writes existing text files up to 1 MB. Symbol anchors follow a declaration when it has one unambiguous match in the file; uncertain anchors are flagged in stored state. Project scans observe external text changes and new paths; agent reports can attribute matching observations. Review baselines and current file snapshots are stored locally so removed text can be shown later. Agent summaries replace grouped raw edits in the activity view without deleting those edit records. Codex companion cards that invoke the MCP bridge remain future work.

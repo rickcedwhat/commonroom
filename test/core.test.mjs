@@ -66,3 +66,28 @@ test('pending review selection reaches past a bounded history page', () => {
   for (let i = 0; i < 101; i++) events.push({ id: `ui-${i}`, kind: 'edit', source: 'ui' });
   assert.deepEqual(pendingReviewEvents(events, null).map(e => e.id), ['unknown']);
 });
+
+test('first external edit freezes prior text and immediate undo clears it', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'commonroom-review-'));
+  try {
+    const store = new StateStore(path.join(directory, 'state.json'));
+    await store.observe('p', 'a.ts', 'original');
+    await store.observe('p', 'a.ts', 'changed');
+    assert.equal(store.state.reviewBases.p['a.ts'], 'original');
+    await store.observe('p', 'a.ts', 'original');
+    assert.equal(store.state.reviewBases.p['a.ts'], undefined);
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('review baseline survives a state reload', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'commonroom-review-'));
+  try {
+    const file = path.join(directory, 'state.json');
+    const first = new StateStore(file);
+    await first.observe('p', 'a.ts', 'before');
+    await first.observe('p', 'a.ts', 'after');
+    const reloaded = new StateStore(file);
+    await reloaded.load();
+    assert.equal(reloaded.state.reviewBases.p['a.ts'], 'before');
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
