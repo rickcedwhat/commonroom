@@ -162,6 +162,16 @@ function renderTabs() {
   $('#file-tabs').querySelector('.file-tab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 }
 function countFiles(nodes) { return nodes.reduce((n, item) => n + (item.type === 'file' ? 1 : countFiles(item.children || [])), 0); }
+const folderStorageKey = () => `commonroom-folders:${state.project}`;
+function readFolderStates() {
+  try { return new Map(Object.entries(JSON.parse(storageGet(folderStorageKey()) || '{}')).filter(([, open]) => typeof open === 'boolean')); }
+  catch { return new Map(); }
+}
+let folderStates = readFolderStates();
+function rememberFolder(path, open) {
+  folderStates.set(path, open);
+  storageSet(folderStorageKey(), JSON.stringify(Object.fromEntries(folderStates)));
+}
 function pendingEvents() {
   return state.pending;
 }
@@ -170,10 +180,9 @@ function renderTree() {
   const scrollTop = tree.scrollTop;
   const focusedFile = tree.contains(document.activeElement) ? document.activeElement.closest('[data-file]')?.dataset.file : null;
   const focusedFolder = tree.contains(document.activeElement) ? document.activeElement.closest('[data-folder]')?.dataset.folder : null;
-  const expanded = new Map([...tree.querySelectorAll('details.folder')].map(el => [el.dataset.folder, el.open]));
   const changed = new Set(pendingEvents().map(e => e.path));
   function node(item, depth) {
-    if (item.type === 'directory') return `<details class="folder" data-folder="${escapeHtml(item.path)}" ${expanded.has(item.path) ? expanded.get(item.path) ? 'open' : '' : depth < 2 ? 'open' : ''}><summary style="--depth:${depth}"><span class="folder-icon">▾</span>${escapeHtml(item.name)}</summary>${(item.children || []).map(child => node(child, depth + 1)).join('')}</details>`;
+    if (item.type === 'directory') return `<details class="folder" data-folder="${escapeHtml(item.path)}" ${folderStates.has(item.path) ? folderStates.get(item.path) ? 'open' : '' : depth < 2 ? 'open' : ''}><summary style="--depth:${depth}"><span class="folder-icon">▾</span>${escapeHtml(item.name)}</summary>${(item.children || []).map(child => node(child, depth + 1)).join('')}</details>`;
     return `<button class="tree-file ${item.path === state.file ? 'active' : ''}" data-file="${escapeHtml(item.path)}" style="--depth:${depth}" title="${escapeHtml(item.path)}"><span class="tree-file-name">${escapeHtml(item.name)}</span>${changed.has(item.path) ? '<span class="change-dot" aria-label="Changed since review"></span>' : ''}</button>`;
   }
   tree.innerHTML = state.tree.map(item => node(item, 0)).join('');
@@ -489,11 +498,16 @@ $('#project-select').onchange = async e => {
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); for (const tab of state.tabs) tab.model?.dispose();
-  state.tabs = []; state.project = e.target.value; state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
+  state.tabs = []; state.project = e.target.value; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
   state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; storageSet('commonroom-project', state.project); await loadProject();
 };
-$('#file-tree').addEventListener('click', e => { const file = e.target.closest('[data-file]')?.dataset.file; if (file) { $('.explorer').classList.remove('mobile-open'); openFile(file); } });
+$('#file-tree').addEventListener('click', e => {
+  const folder = e.target.closest('summary')?.closest('details.folder');
+  if (folder) { rememberFolder(folder.dataset.folder, !folder.open); return; }
+  const file = e.target.closest('[data-file]')?.dataset.file;
+  if (file) { $('.explorer').classList.remove('mobile-open'); openFile(file); }
+});
 $('#file-tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]')?.dataset.closeTab; if (close) { closeTab(close); return; } const file = e.target.closest('[data-tab]')?.dataset.tab; if (file) openFile(file); });
 $('#files-toggle').onclick = () => $('.explorer').classList.toggle('mobile-open');
 $('.panel-tabs').addEventListener('click', e => { const panel = e.target.closest('[data-panel]')?.dataset.panel; if (panel) { state.activeThread = null; if (panel === 'threads') state.threadsScope = 'file'; showPanel(panel); updateUrl(); } });
@@ -511,7 +525,7 @@ $('#panel-content').addEventListener('click', async e => {
   }
   if (target.id === 'history-toggle') { state.showHistory = !state.showHistory; renderPanel(); return; }
   if (target.id === 'add-context') { const title = $('#context-title')?.value.trim(), text = $('#context-text')?.value.trim(); if (!title || !text) return; try { await api('/api/context', { method: 'POST', body: JSON.stringify({ project: state.project, title, text }) }); await refreshSide(); } catch (error) { notice(error.message, 'error'); } return; }
-  if (target.dataset.eventDirectory) { const folder = [...document.querySelectorAll('#file-tree details.folder')].find(el => el.dataset.folder === target.dataset.eventDirectory); if (folder) { folder.open = true; folder.scrollIntoView({ block: 'nearest' }); } return; }
+  if (target.dataset.eventDirectory) { const folder = [...document.querySelectorAll('#file-tree details.folder')].find(el => el.dataset.folder === target.dataset.eventDirectory); if (folder) { folder.open = true; rememberFolder(folder.dataset.folder, true); folder.scrollIntoView({ block: 'nearest' }); } return; }
   if (target.dataset.eventFile) { await openFile(target.dataset.eventFile, Number(target.dataset.eventLine) || 1); if (target.dataset.eventThread) { state.activeThread = target.dataset.eventThread; showPanel('threads'); updateUrl(); } return; }
   if (target.dataset.thread) { const thread = state.threads.find(t => t.id === target.dataset.thread); if (thread) await openFile(thread.path, thread.anchor.line); state.activeThread = target.dataset.thread; showPanel('threads'); updateUrl(); return; }
   if (target.hasAttribute('data-back-threads')) { state.activeThread = null; showPanel('threads'); updateUrl(); return; }
