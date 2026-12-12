@@ -110,8 +110,25 @@ test('Explorer file actions validate paths, avoid collisions, and restore delete
     const winner = await fs.readFile(path.join(project, 'winner', 'owner.txt'), 'utf8');
     assert.ok(winner === 'a' || winner === 'b');
     assert.equal(await fs.readFile(path.join(project, winner === 'a' ? 'race-b' : 'race-a', 'owner.txt'), 'utf8'), winner === 'a' ? 'b' : 'a');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=', 'base64');
+    await fs.writeFile(path.join(project, 'preview.png'), png);
+    const imageInfo = await fetch(`${base}/api/media/info?project=fs-test&path=preview.png`);
+    assert.equal(imageInfo.status, 200);
+    assert.equal((await imageInfo.json()).mime, 'image/png');
+    const image = await fetch(`${base}/api/media?project=fs-test&path=preview.png`);
+    assert.equal(image.headers.get('content-type'), 'image/png');
+    assert.equal(image.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+    assert.equal((await fetch(`${base}/api/file?project=fs-test&path=preview.png`)).status, 415);
+    await fs.writeFile(path.join(project, 'not-an-image.png'), 'plain text');
+    assert.equal((await fetch(`${base}/api/media/info?project=fs-test&path=not-an-image.png`)).status, 415);
+    await fs.writeFile(path.join(project, 'large.png'), Buffer.alloc(20_000_001));
+    assert.equal((await fetch(`${base}/api/media/info?project=fs-test&path=large.png`)).status, 413);
+    assert.equal((await fetch(`${base}/api/media/info?project=fs-test&path=../preview.png`)).status, 400);
+    await fs.symlink(path.join(project, 'preview.png'), path.join(project, 'linked.png'));
+    assert.equal((await fetch(`${base}/api/media/info?project=fs-test&path=linked.png`)).status, 400);
     const nodes = (await (await fetch(`${base}/api/tree?project=fs-test`)).json()).tree;
-    assert.deepEqual(nodes.map(item => item.name), ['code', winner === 'a' ? 'race-b' : 'race-a', 'winner', 'baseline.txt']);
+    assert.deepEqual(nodes.map(item => item.name), ['code', winner === 'a' ? 'race-b' : 'race-a', 'winner', 'baseline.txt', 'large.png', 'not-an-image.png', 'preview.png']);
   } finally {
     child.kill();
     await fs.rm(temp, { recursive: true, force: true });

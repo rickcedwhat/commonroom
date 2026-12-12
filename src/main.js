@@ -36,6 +36,12 @@ const projectQuery = () => `project=${encodeURIComponent(state.project)}`;
 const fileQuery = file => `${projectQuery()}&path=${encodeURIComponent(file)}`;
 const stamp = value => value ? new Date(value).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '';
 const fileLanguage = file => ({ ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json', py: 'python', md: 'markdown', css: 'css', html: 'html', mjs: 'javascript' })[file.split('.').pop()] || 'plaintext';
+const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif']);
+const unsupportedMediaExtensions = new Set(['bmp', 'tif', 'tiff', 'ico', 'heic', 'pdf', 'mp3', 'wav', 'ogg', 'mp4', 'mov', 'webm']);
+const fileExtension = file => file.split('.').at(-1).toLowerCase();
+const isImageFile = file => imageExtensions.has(fileExtension(file));
+const isUnsupportedMedia = file => unsupportedMediaExtensions.has(fileExtension(file));
+const mediaUrl = file => `/api/media?project=${encodeURIComponent(state.project)}&path=${encodeURIComponent(file)}`;
 
 $('#app').innerHTML = `
   <div class="app-shell">
@@ -54,8 +60,9 @@ $('#app').innerHTML = `
         <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
         <div id="notice" class="notice hidden" role="status"></div>
         <div id="editor" class="editor" aria-label="Code editor"></div>
+        <div id="media-preview" class="media-preview hidden" aria-label="Media preview"><div class="media-toolbar"><span id="media-details"></span><span class="media-toolbar-spacer"></span><button id="media-fit" type="button">Fit</button><button id="media-actual" type="button">100%</button><button id="media-zoom-out" type="button" aria-label="Zoom out">−</button><span id="media-zoom-label"></span><button id="media-zoom-in" type="button" aria-label="Zoom in">+</button></div><div id="media-viewport" class="media-viewport" tabindex="0"><div class="media-canvas"><img id="media-image" class="hidden" alt=""><div id="media-message" class="media-message" role="status"></div></div></div></div>
         <div id="empty-editor" class="empty-editor">Select a file to read and edit local code.<br><span>Comments, questions, and changes stay connected to this project.</span></div>
-        <div class="statusbar"><span id="cursor-position">Line 1, Column 1</span><span class="status-spacer"></span><span id="language-label">Text</span><span>⌘⌥M to comment</span></div>
+        <div class="statusbar"><span id="cursor-position">Line 1, Column 1</span><span class="status-spacer"></span><span id="language-label">Text</span><span id="status-help">⌘⌥M to comment</span></div>
       </main>
       <div id="panel-resizer" class="pane-resizer" role="separator" aria-label="Resize side panel" aria-orientation="vertical" tabindex="0"></div>
       <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs"><button data-panel="activity" class="selected">Activity</button><button data-panel="threads">Threads</button><button data-panel="context">Context</button></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content" tabindex="0" role="region" aria-label="Side panel content"></div></aside>
@@ -158,7 +165,7 @@ function renderTabs() {
   $('#file-tabs').innerHTML = state.tabs.map(tab => {
     const dirty = tab.model && tab.model.getValue() !== tab.savedContent;
     const status = tab.conflict ? 'Conflict' : dirty ? 'Unsaved' : '';
-    return `<div class="file-tab ${tab.path === state.file ? 'active' : ''} ${tab.conflict ? 'conflict' : ''}" role="presentation"><button type="button" role="tab" aria-selected="${tab.path === state.file}" data-tab="${escapeHtml(tab.path)}" title="${escapeHtml(tab.path)}"><span class="file-tab-name">${escapeHtml(tab.path.split('/').at(-1))}</span>${status ? `<span class="tab-indicator" title="${status}" aria-label="${status}"></span>` : ''}</button><button type="button" class="tab-close" data-close-tab="${escapeHtml(tab.path)}" aria-label="Close ${escapeHtml(tab.path)}" title="Close ${escapeHtml(tab.path)}">×</button></div>`;
+    return `<div class="file-tab ${tab.path === state.file ? 'active' : ''} ${tab.conflict ? 'conflict' : ''}" role="presentation"><button type="button" role="tab" aria-selected="${tab.path === state.file}" data-tab="${escapeHtml(tab.path)}" title="${escapeHtml(tab.path)}">${isImageFile(tab.path) ? '<span class="media-tab-icon" aria-hidden="true">▧</span>' : ''}<span class="file-tab-name">${escapeHtml(tab.path.split('/').at(-1))}</span>${status ? `<span class="tab-indicator" title="${status}" aria-label="${status}"></span>` : ''}</button><button type="button" class="tab-close" data-close-tab="${escapeHtml(tab.path)}" aria-label="Close ${escapeHtml(tab.path)}" title="Close ${escapeHtml(tab.path)}">×</button></div>`;
   }).join('');
   $('#file-tabs').querySelector('.file-tab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 }
@@ -394,13 +401,64 @@ async function refreshReviewDiff() {
     state.reviewDiff = diff; state.reviewDiffKey = key; reviewExpanded.clear(); renderReviewDecorations();
   } catch { /* The file may have changed between the tree poll and this request. */ }
 }
+function updateMediaZoom(tab = activeTab()) {
+  if (!tab?.media || tab !== activeTab()) return;
+  const image = $('#media-image');
+  const zoom = tab.media.zoom ?? 'fit';
+  image.classList.toggle('fit', zoom === 'fit');
+  image.style.width = zoom === 'fit' || !image.naturalWidth ? '' : `${Math.round(image.naturalWidth * zoom)}px`;
+  image.style.height = zoom === 'fit' || !image.naturalHeight ? '' : `${Math.round(image.naturalHeight * zoom)}px`;
+  $('#media-fit').classList.toggle('selected', zoom === 'fit');
+  $('#media-actual').classList.toggle('selected', zoom === 1);
+  $('#media-zoom-label').textContent = zoom === 'fit' ? 'Fit' : `${Math.round(zoom * 100)}%`;
+  $('#media-zoom-out').disabled = !tab.media.mime || zoom !== 'fit' && zoom <= 0.25;
+  $('#media-zoom-in').disabled = !tab.media.mime || zoom !== 'fit' && zoom >= 4;
+  $('#media-actual').disabled = !tab.media.mime;
+  $('#media-fit').disabled = !tab.media.mime;
+}
+function renderMediaPreview(tab) {
+  const image = $('#media-image');
+  const message = $('#media-message');
+  const media = tab.media;
+  $('#media-details').textContent = media.mime ? `${media.mime.replace('image/', '').toUpperCase()} · ${(media.size / 1024 / 1024).toFixed(2)} MB` : 'Preview unavailable';
+  image.removeAttribute('src');
+  image.classList.add('hidden');
+  if (!media.mime) { message.textContent = media.error; message.classList.remove('hidden'); updateMediaZoom(tab); return; }
+  message.textContent = 'Loading image…'; message.classList.remove('hidden');
+  image.alt = `Preview of ${tab.path}`;
+  image.onload = () => {
+    if (activeTab() !== tab) return;
+    message.classList.add('hidden'); image.classList.remove('hidden');
+    $('#media-details').textContent = `${image.naturalWidth} × ${image.naturalHeight} · ${media.mime.replace('image/', '').toUpperCase()} · ${(media.size / 1024 / 1024).toFixed(2)} MB`;
+    $('#cursor-position').textContent = `${image.naturalWidth} × ${image.naturalHeight} pixels`;
+    updateMediaZoom(tab);
+  };
+  image.onerror = () => {
+    if (activeTab() !== tab) return;
+    image.classList.add('hidden'); message.textContent = 'This image could not be displayed.'; message.classList.remove('hidden');
+  };
+  image.src = `${mediaUrl(tab.path)}&v=${encodeURIComponent(media.modifiedAt)}`;
+  updateMediaZoom(tab);
+}
+for (const [id, value] of [['media-fit', 'fit'], ['media-actual', 1]]) {
+  $(`#${id}`).onclick = () => { const tab = activeTab(); if (!tab?.media?.mime) return; tab.media.zoom = value; updateMediaZoom(tab); };
+}
+for (const [id, direction] of [['media-zoom-in', 1], ['media-zoom-out', -1]]) {
+  $(`#${id}`).onclick = () => {
+    const tab = activeTab(); if (!tab?.media?.mime) return;
+    const current = tab.media.zoom === 'fit' ? 1 : tab.media.zoom;
+    tab.media.zoom = Math.max(0.25, Math.min(4, Math.round((current + direction * 0.25) * 100) / 100));
+    updateMediaZoom(tab);
+  };
+}
 async function openFile(file, line = null) {
   if (!file) return;
   const requestId = ++state.openRequestId;
   const projectId = state.project;
-  if (file === state.file && activeTab()?.model) {
-    if (line) { editor.revealLineInCenter(line); editor.setPosition({ lineNumber: line, column: 1 }); state.lineTarget = line; updateUrl(); }
-    editor.focus(); return;
+  if (file === state.file && (activeTab()?.model || activeTab()?.media)) {
+    if (line && activeTab()?.model) { editor.revealLineInCenter(line); editor.setPosition({ lineNumber: line, column: 1 }); state.lineTarget = line; updateUrl(); }
+    if (activeTab()?.model) editor.focus(); else $('#media-viewport').focus();
+    return;
   }
   clearTimeout(state.saveTimer);
   if (state.file && editor.getValue() !== state.savedContent) await saveFile();
@@ -411,7 +469,13 @@ async function openFile(file, line = null) {
   if (!tab) { tab = { path: file }; state.tabs.push(tab); renderTabs(); }
   clearNotice();
   try {
-    if (!tab.model) {
+    if (!tab.model && !tab.media && (isImageFile(file) || isUnsupportedMedia(file))) {
+      const media = isUnsupportedMedia(file) ? { error: 'This media format cannot be previewed. PNG, JPEG, GIF, WebP, and AVIF images are supported.' }
+        : await (tab.loadPromise ||= api(`/api/media/info?${fileQuery(file)}`).catch(error => ({ error: error.message })));
+      if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
+      tab.media = media; tab.loadPromise = null;
+    }
+    if (!tab.model && !tab.media) {
       const data = await (tab.loadPromise ||= api(`/api/file?${fileQuery(file)}`));
       if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
       if (!tab.model) tab.model = monaco.editor.createModel(data.content, fileLanguage(file), monaco.Uri.parse(`commonroom:///${state.project}/${file}`));
@@ -421,15 +485,27 @@ async function openFile(file, line = null) {
     if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
     state.loading = true;
     state.file = file; state.lineTarget = line; state.activeThread = null;
-    state.hash = tab.hash; state.savedContent = tab.savedContent; state.conflict = tab.conflict; hoverLine = 0;
-    editor.setModel(tab.model);
+    state.hash = tab.hash || ''; state.savedContent = tab.savedContent || ''; state.conflict = !!tab.conflict; hoverLine = 0;
+    editor.setModel(tab.model || null);
     state.reviewDiff = null; state.reviewDiffKey = ''; state.reviewRequestId++; reviewExpanded.clear(); renderReviewDecorations();
-    if (tab.viewState) editor.restoreViewState(tab.viewState);
-    else if (tab.position) editor.setPosition(tab.position);
-    $('#language-label').textContent = fileLanguage(file); $('#save-state').textContent = state.conflict ? 'Conflict' : tab.model.getValue() !== tab.savedContent ? 'Unsaved' : 'Saved';
-    $('#empty-editor').classList.add('hidden'); $('#editor').classList.remove('hidden');
-    if (line) editor.revealLineInCenter(line), editor.setPosition({ lineNumber: line, column: 1 });
-    persistTabs(); updateUrl(); renderTabs(); renderTree(); renderPanel(); renderDecorations(); refreshReviewDiff(); editor.focus();
+    $('#empty-editor').classList.add('hidden');
+    if (tab.media) {
+      $('#editor').classList.add('hidden'); $('#media-preview').classList.remove('hidden');
+      $('#language-label').textContent = tab.media.mime ? 'Image' : 'Media'; $('#save-state').textContent = '';
+      $('#cursor-position').textContent = ''; $('#status-help').textContent = 'Preview only';
+      renderMediaPreview(tab);
+    } else {
+      $('#media-preview').classList.add('hidden'); $('#editor').classList.remove('hidden');
+      if (tab.viewState) editor.restoreViewState(tab.viewState);
+      else if (tab.position) editor.setPosition(tab.position);
+      $('#language-label').textContent = fileLanguage(file); $('#save-state').textContent = state.conflict ? 'Conflict' : tab.model.getValue() !== tab.savedContent ? 'Unsaved' : 'Saved';
+      if (line) editor.revealLineInCenter(line), editor.setPosition({ lineNumber: line, column: 1 });
+      const position = editor.getPosition();
+      $('#cursor-position').textContent = `Line ${position?.lineNumber || 1}, Column ${position?.column || 1}`;
+      $('#status-help').textContent = '⌘⌥M to comment';
+    }
+    persistTabs(); updateUrl(); renderTabs(); renderTree(); renderPanel(); renderDecorations(); refreshReviewDiff();
+    if (tab.model) editor.focus(); else $('#media-viewport').focus();
   } catch (error) {
     if (requestId !== state.openRequestId || projectId !== state.project || tab.path !== file) return;
     if (state.tabs.includes(tab) && !tab.model) { state.tabs.splice(state.tabs.indexOf(tab), 1); renderTabs(); persistTabs(); }
@@ -439,7 +515,7 @@ async function openFile(file, line = null) {
 }
 async function saveFile() {
   if (state.saving) { await new Promise(resolve => setTimeout(resolve, 100)); return saveFile(); }
-  if (!state.file || state.loading || state.conflict) return false;
+  if (!state.file || !activeTab()?.model || state.loading || state.conflict) return false;
   const content = editor.getValue(); if (content === state.savedContent) return true;
   const projectId = state.project, file = state.file, tab = activeTab(), removalVersion = tab?.removalVersion || 0;
   state.saving = true; $('#save-state').textContent = 'Saving…';
@@ -466,7 +542,7 @@ function scheduleSave() { clearTimeout(state.saveTimer); $('#save-state').textCo
 editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { renderReviewDecorations(); scheduleSave(); } });
 editor.onDidChangeCursorPosition(e => { $('#cursor-position').textContent = `Line ${e.position.lineNumber}, Column ${e.position.column}`; const tab = activeTab(); if (tab) tab.position = e.position; });
 function openComposer(line = null) {
-  if (!state.file) return;
+  if (!state.file || !activeTab()?.model) return;
   const selection = editor.getSelection();
   state.anchor = { line: line || selection.startLineNumber, endLine: line || selection.endLineNumber, snippet: editor.getModel()?.getLineContent(line || selection.startLineNumber) || '', revision: state.hash };
   state.activeThread = null; state.threadsScope = 'file'; showPanel('threads'); $('#comment-input')?.focus();
@@ -511,7 +587,7 @@ async function closeTab(file, expectedProject = state.project) {
   if (wasActive) {
     const next = state.tabs[Math.min(index, state.tabs.length - 1)];
     if (next) await openFile(next.path);
-    else { $('#editor').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; state.reviewDiff = null; state.reviewDiffKey = ''; renderReviewDecorations(); renderTree(); renderPanel(); updateUrl(); }
+    else { $('#editor').classList.add('hidden'); $('#media-preview').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; $('#cursor-position').textContent = ''; $('#status-help').textContent = '⌘⌥M to comment'; state.reviewDiff = null; state.reviewDiffKey = ''; renderReviewDecorations(); renderTree(); renderPanel(); updateUrl(); }
   }
   if (expectedProject !== state.project) return;
   persistTabs(); renderTabs();
@@ -525,7 +601,7 @@ $('#project-select').onchange = async e => {
   if (state.file && editor.getValue() !== state.savedContent) await saveFile();
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
-  editor.setModel(null); for (const tab of state.tabs) tab.model?.dispose();
+  editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   state.tabs = []; state.project = e.target.value; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
   state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; storageSet('commonroom-project', state.project); await loadProject();
@@ -689,7 +765,7 @@ async function loadProject() {
       const first = ['README.md', 'src/App.tsx', 'src/App.jsx', 'src/main.tsx', 'src/main.jsx'].find(file => files.includes(file))
         || files.find(file => /\.(tsx?|jsx?|mjs|py|md|css|html|json)$/.test(file));
       if (first) await openFile(first);
-    } else { $('#editor').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; }
+    } else { $('#editor').classList.add('hidden'); $('#media-preview').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; $('#cursor-position').textContent = ''; $('#status-help').textContent = '⌘⌥M to comment'; }
   } catch (error) { notice(error.message, 'error'); }
 }
 window.addEventListener('beforeunload', () => { const tab = activeTab(); if (tab) { tab.position = editor.getPosition(); persistTabs(); } });
@@ -744,9 +820,16 @@ async function pollWorkspace() {
     if (!state.file && treeChanged) {
       const next = state.tabs[0];
       if (next) await openFile(next.path);
-      else { $('#editor').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; renderPanel(); }
+      else { $('#editor').classList.add('hidden'); $('#media-preview').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; $('#cursor-position').textContent = ''; $('#status-help').textContent = '⌘⌥M to comment'; renderPanel(); }
     }
     const tab = activeTab(), model = editor.getModel();
+    if (tab?.media?.mime && isImageFile(tab.path)) {
+      const media = await api(`/api/media/info?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(tab.path)}`).catch(() => null);
+      if (projectId === state.project && activeTab() === tab && media && (media.modifiedAt !== tab.media.modifiedAt || media.size !== tab.media.size)) {
+        tab.media = { ...media, zoom: tab.media.zoom }; renderMediaPreview(tab);
+      }
+      return;
+    }
     if (!tab?.model || tab.model !== model || model.getValue() !== tab.savedContent) return;
     const requestedHash = tab.hash, requestedContent = tab.savedContent;
     const file = await api(`/api/file?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(tab.path)}`);
