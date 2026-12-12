@@ -48,7 +48,7 @@ $('#app').innerHTML = `
       <button id="questions-shortcut" class="top-action" type="button">Questions <span id="question-count">0</span></button>
     </header>
     <div class="work-area">
-      <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span id="file-count"></span></div><div id="file-tree" class="file-tree"></div></aside>
+      <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span id="file-count"></span></div><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div></aside>
       <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
       <main class="main-area">
         <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
@@ -58,7 +58,7 @@ $('#app').innerHTML = `
         <div class="statusbar"><span id="cursor-position">Line 1, Column 1</span><span class="status-spacer"></span><span id="language-label">Text</span><span>⌘⌥M to comment</span></div>
       </main>
       <div id="panel-resizer" class="pane-resizer" role="separator" aria-label="Resize side panel" aria-orientation="vertical" tabindex="0"></div>
-      <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs"><button data-panel="activity" class="selected">Activity</button><button data-panel="threads">Threads</button><button data-panel="context">Context</button></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content"></div></aside>
+      <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs"><button data-panel="activity" class="selected">Activity</button><button data-panel="threads">Threads</button><button data-panel="context">Context</button></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content" tabindex="0" role="region" aria-label="Side panel content"></div></aside>
     </div>
   </div>`;
 
@@ -166,13 +166,20 @@ function pendingEvents() {
   return state.pending;
 }
 function renderTree() {
-  const expanded = new Map([...document.querySelectorAll('#file-tree details.folder')].map(el => [el.dataset.folder, el.open]));
+  const tree = $('#file-tree');
+  const scrollTop = tree.scrollTop;
+  const focusedFile = tree.contains(document.activeElement) ? document.activeElement.closest('[data-file]')?.dataset.file : null;
+  const focusedFolder = tree.contains(document.activeElement) ? document.activeElement.closest('[data-folder]')?.dataset.folder : null;
+  const expanded = new Map([...tree.querySelectorAll('details.folder')].map(el => [el.dataset.folder, el.open]));
   const changed = new Set(pendingEvents().map(e => e.path));
   function node(item, depth) {
     if (item.type === 'directory') return `<details class="folder" data-folder="${escapeHtml(item.path)}" ${expanded.has(item.path) ? expanded.get(item.path) ? 'open' : '' : depth < 2 ? 'open' : ''}><summary style="--depth:${depth}"><span class="folder-icon">▾</span>${escapeHtml(item.name)}</summary>${(item.children || []).map(child => node(child, depth + 1)).join('')}</details>`;
     return `<button class="tree-file ${item.path === state.file ? 'active' : ''}" data-file="${escapeHtml(item.path)}" style="--depth:${depth}" title="${escapeHtml(item.path)}"><span class="tree-file-name">${escapeHtml(item.name)}</span>${changed.has(item.path) ? '<span class="change-dot" aria-label="Changed since review"></span>' : ''}</button>`;
   }
-  $('#file-tree').innerHTML = state.tree.map(item => node(item, 0)).join('');
+  tree.innerHTML = state.tree.map(item => node(item, 0)).join('');
+  tree.scrollTop = scrollTop;
+  if (focusedFile) [...tree.querySelectorAll('[data-file]')].find(el => el.dataset.file === focusedFile)?.focus({ preventScroll: true });
+  else if (focusedFolder) [...tree.querySelectorAll('[data-folder]')].find(el => el.dataset.folder === focusedFolder)?.querySelector('summary')?.focus({ preventScroll: true });
   $('#file-count').textContent = countFiles(state.tree);
   $('#branch').textContent = state.branch ? `⎇ ${state.branch}` : '';
 }
@@ -186,8 +193,8 @@ function eventSummary(event) {
   if (event.kind === 'reply') return `${event.actor} replied to a thread`;
   return event.kind;
 }
-function eventCard(event) {
-  return `<div class="event-row ${event.actor === 'Unknown' ? 'unattributed' : ''}"><button class="event-card" data-event-file="${event.changeType === 'directory' ? '' : escapeHtml(event.path || '')}" data-event-directory="${event.changeType === 'directory' ? escapeHtml(event.path) : ''}" data-event-line="${event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong>${event.kind === 'summary' ? `<span class="event-description">${escapeHtml(event.description)}${event.paths?.length > 1 ? ` · ${event.paths.length} files` : ''}</span>` : ''}<small>${event.kind === 'summary' ? 'Agent summary · ' : ''}${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}${event.observedAs ? ' · first observed as Unknown' : ''}</small></span></button>${event.actor === 'Unknown' ? `<button class="unknown-info" title="This change was observed on disk but was not reported through the Commonroom agent bridge. If an agent made it, ask that agent to use the bridge." aria-label="Why is this change Unknown?">ⓘ</button><button class="copy-agent" data-copy-path="${escapeHtml(event.path)}">Copy instructions for agent</button>` : ''}</div>`;
+function eventCard(event, section) {
+  return `<div class="event-row ${event.actor === 'Unknown' ? 'unattributed' : ''}" data-event-id="${escapeHtml(event.id)}" data-section="${section}"><button class="event-card" data-action="event" data-event-file="${event.changeType === 'directory' ? '' : escapeHtml(event.path || '')}" data-event-directory="${event.changeType === 'directory' ? escapeHtml(event.path) : ''}" data-event-line="${event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong>${event.kind === 'summary' ? `<span class="event-description">${escapeHtml(event.description)}${event.paths?.length > 1 ? ` · ${event.paths.length} files` : ''}</span>` : ''}<small>${event.kind === 'summary' ? 'Agent summary · ' : ''}${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}${event.observedAs ? ' · first observed as Unknown' : ''}</small></span></button>${event.actor === 'Unknown' ? `<button class="unknown-info" data-action="info" title="This change was observed on disk but was not reported through the Commonroom agent bridge. If an agent made it, ask that agent to use the bridge." aria-label="Why is this change Unknown?">ⓘ</button><button class="copy-agent" data-action="copy" data-copy-path="${escapeHtml(event.path)}">Copy instructions for agent</button>` : ''}</div>`;
 }
 function visibleEvents(events) {
   const byId = new Map();
@@ -230,10 +237,15 @@ function renderPanel() {
   $('.panel-tabs [data-panel="threads"]').classList.toggle('selected', state.panel === 'threads');
   $('.panel-tabs [data-panel="context"]').classList.toggle('selected', state.panel === 'context');
   const panel = $('#panel-content');
+  const scrollTop = panel.scrollTop;
+  const focusedButton = panel.contains(document.activeElement) ? document.activeElement.closest('button') : null;
+  const focusedRow = focusedButton?.closest('.event-row');
+  const focusKey = focusedButton ? { id: focusedButton.id, eventId: focusedRow?.dataset.eventId, section: focusedRow?.dataset.section, action: focusedButton.dataset.action, thread: focusedButton.dataset.thread } : null;
   if (state.panel === 'activity') {
     const recent = pendingEvents();
     const visible = visibleEvents(recent);
-    panel.innerHTML = `<div class="panel-section-head"><div><h2>Review changes</h2><p>${visible.length} agent or unattributed activities</p></div>${visible.length ? '<button class="secondary-button" id="mark-reviewed">Mark reviewed</button>' : ''}</div><div class="bridge-help">Agent bridge: <code>npm run bridge</code> <button id="copy-bridge">Copy setup</button></div>${visible.length ? visible.map(eventCard).join('') : '<div class="empty-panel">You are caught up.</div>'}<button class="history-toggle" id="history-toggle">${state.showHistory ? 'Hide history' : 'Show history'}</button>${state.showHistory ? visibleEvents(state.events.filter(e => !recent.includes(e)).slice(0, 30)).map(eventCard).join('') : ''}`;
+    const recentIds = new Set(recent.map(event => event.id));
+    panel.innerHTML = `<div class="panel-section-head"><div><h2>Review changes</h2><p>${visible.length} agent or unattributed activities</p></div>${visible.length ? '<button class="secondary-button" id="mark-reviewed">Mark reviewed</button>' : ''}</div><div class="bridge-help">Agent bridge: <code>npm run bridge</code> <button id="copy-bridge">Copy setup</button></div>${visible.length ? visible.map(event => eventCard(event, 'review')).join('') : '<div class="empty-panel">You are caught up.</div>'}<button class="history-toggle" id="history-toggle">${state.showHistory ? 'Hide history' : 'Show history'}</button>${state.showHistory ? visibleEvents(state.events.filter(event => !recentIds.has(event.id)).slice(0, 30)).map(event => eventCard(event, 'history')).join('') : ''}`;
   } else if (state.panel === 'threads') {
     const selected = state.threads.find(t => t.id === state.activeThread);
     const threads = currentThreads();
@@ -241,8 +253,12 @@ function renderPanel() {
   } else {
     panel.innerHTML = `<div class="panel-section-head"><div><h2>Shared context</h2><p>Project notes visible to you and agents</p></div></div>${state.contextNotes.slice().reverse().map(note => `<div class="context-card"><span class="context-label">${escapeHtml(note.author)} · ${stamp(note.createdAt)}</span><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.text)}</p></div>`).join('') || '<div class="empty-panel">No context notes yet. Add a decision, constraint, or project goal.</div>'}<div class="context-composer"><input id="context-title" maxlength="160" placeholder="Title, such as a decision or constraint" aria-label="Context note title"><textarea id="context-text" placeholder="What should you and the agents remember?" aria-label="Context note text"></textarea><button id="add-context" class="primary-button">Add context</button></div>`;
   }
+  panel.scrollTop = scrollTop;
+  if (focusKey?.id) panel.querySelector(`#${focusKey.id}`)?.focus({ preventScroll: true });
+  else if (focusKey?.eventId) [...panel.querySelectorAll('.event-row')].find(el => el.dataset.eventId === focusKey.eventId && el.dataset.section === focusKey.section)?.querySelector(`[data-action="${focusKey.action}"]`)?.focus({ preventScroll: true });
+  else if (focusKey?.thread) [...panel.querySelectorAll('[data-thread]')].find(el => el.dataset.thread === focusKey.thread)?.focus({ preventScroll: true });
 }
-function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); editor.layout(); }
+function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); $('#panel-content').scrollTop = 0; editor.layout(); }
 function hidePanel() { state.panelOpen = false; $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
 async function refreshSide() {
   const projectId = state.project;
@@ -474,6 +490,7 @@ $('#project-select').onchange = async e => {
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); for (const tab of state.tabs) tab.model?.dispose();
   state.tabs = []; state.project = e.target.value; state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
+  $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
   state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; storageSet('commonroom-project', state.project); await loadProject();
 };
 $('#file-tree').addEventListener('click', e => { const file = e.target.closest('[data-file]')?.dataset.file; if (file) { $('.explorer').classList.remove('mobile-open'); openFile(file); } });
