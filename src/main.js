@@ -274,6 +274,7 @@ function renderPanel() {
   $('.panel-tabs [data-panel="context"]').classList.toggle('selected', state.panel === 'context');
   const panel = $('#panel-content');
   const scrollTop = state.panel === 'activity' ? panel.querySelector('.activity-list')?.scrollTop || 0 : panel.scrollTop;
+  const focusedActivityList = state.panel === 'activity' && document.activeElement === panel.querySelector('.activity-list');
   panel.classList.toggle('activity-layout', state.panel === 'activity');
   const focusedButton = panel.contains(document.activeElement) ? document.activeElement.closest('button') : null;
   const focusedRow = focusedButton?.closest('.event-row');
@@ -295,6 +296,7 @@ function renderPanel() {
   if (focusKey?.id) panel.querySelector(`#${focusKey.id}`)?.focus({ preventScroll: true });
   else if (focusKey?.eventId) [...panel.querySelectorAll('.event-row')].find(el => el.dataset.eventId === focusKey.eventId && el.dataset.section === focusKey.section)?.querySelector(`[data-action="${focusKey.action}"]`)?.focus({ preventScroll: true });
   else if (focusKey?.thread) [...panel.querySelectorAll('[data-thread]')].find(el => el.dataset.thread === focusKey.thread)?.focus({ preventScroll: true });
+  else if (focusedActivityList) panel.querySelector('.activity-list')?.focus({ preventScroll: true });
 }
 function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); const list = $('#panel-content .activity-list'); if (list) list.scrollTop = 0; else $('#panel-content').scrollTop = 0; editor.layout(); }
 function hidePanel() { state.panelOpen = false; $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
@@ -610,6 +612,7 @@ $('#project-select').onchange = async e => {
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   state.tabs = []; state.project = e.target.value; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
+  const activityList = $('#panel-content .activity-list'); if (activityList) activityList.scrollTop = 0;
   state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; storageSet('commonroom-project', state.project); await loadProject();
 };
 let explorerAction = null;

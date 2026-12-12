@@ -185,10 +185,14 @@ async function projectTree(project) {
 async function projectActivity(project) {
   const events = store.state.events.filter(event => event.projectId === project.id);
   const summaries = store.state.summaries.filter(summary => summary.projectId === project.id);
-  const excluded = await ignoredPaths(project.directory, [
+  const checkpoint = store.state.checkpoints[project.id] || null;
+  const directoryPaths = new Set(events.filter(event => event.changeType === 'directory' || event.entryType === 'directory').map(event => event.path));
+  const queryPath = relative => directoryPaths.has(relative) ? `${relative}/` : relative;
+  const excludedQueries = await ignoredPaths(project.directory, [
     ...events.map(event => event.path).filter(Boolean),
     ...summaries.flatMap(summary => summary.paths || (summary.path ? [summary.path] : [])),
-  ]);
+  ].map(queryPath));
+  const excluded = { has: relative => excludedQueries.has(queryPath(relative)) };
   const visibleEvents = events.filter(event => !event.path || !excluded.has(event.path));
   const visibleIds = new Set(visibleEvents.map(event => event.id));
   const visibleSummaries = summaries.map(summary => {
@@ -197,7 +201,7 @@ async function projectActivity(project) {
     const firstEvent = visibleEvents.find(event => eventIds.includes(event.id));
     return { ...summary, paths, path: firstEvent?.path || paths[0], startLine: firstEvent?.startLine, eventIds };
   }).filter(summary => summary.eventIds.length);
-  return { events: visibleEvents, summaries: visibleSummaries };
+  return { events: visibleEvents, summaries: visibleSummaries, checkpoint };
 }
 async function scanProject(project, nodes) {
   const files = [];
@@ -358,7 +362,7 @@ async function api(req, res, url) {
   }
   if (route === '/api/review' && req.method === 'GET') {
     const activity = await projectActivity(await projectFor(projectId));
-    const checkpoint = store.state.checkpoints[projectId] || null;
+    const checkpoint = activity.checkpoint;
     const pending = pendingReviewEvents(activity.events, checkpoint?.id);
     return json(res, 200, { checkpoint, pendingCount: pending.length, pending });
   }

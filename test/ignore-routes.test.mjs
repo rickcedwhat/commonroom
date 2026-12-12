@@ -23,7 +23,7 @@ test('Git-ignored generated output stays out of Explorer, Activity, and review',
   await fs.writeFile(config, JSON.stringify({ projects: [{ id: 'ignore-test', name: 'Ignore test', directory: project }] }));
   const event = (id, relative) => ({ id, kind: 'edit', projectId: 'ignore-test', path: relative, actor: 'Unknown', source: 'external', beforeHash: null, afterHash: id, changeType: 'create', createdAt: new Date().toISOString() });
   await fs.writeFile(statePath, JSON.stringify({
-    events: [event('ignored-old', 'test-results/old.txt'), event('visible-old', 'notes.txt')],
+    events: [{ ...event('ignored-directory', 'test-results'), changeType: 'directory' }, event('ignored-old', 'test-results/old.txt'), event('visible-old', 'notes.txt')],
     summaries: [{ id: 'summary-old', projectId: 'ignore-test', path: 'test-results/old.txt', paths: ['test-results/old.txt', 'notes.txt'], eventIds: ['ignored-old', 'visible-old'], title: 'Earlier work' }],
   }));
   const port = await new Promise((resolve, reject) => { const server = net.createServer(); server.once('error', reject); server.listen(0, '127.0.0.1', () => { const value = server.address().port; server.close(() => resolve(value)); }); });
@@ -51,6 +51,9 @@ test('Git-ignored generated output stays out of Explorer, Activity, and review',
     assert.equal(activity.summaries[0].path, 'notes.txt');
     assert.deepEqual((await get('/api/review')).pending.map(item => item.id), ['visible-old']);
     assert.deepEqual((await get('/api/agent/context')).recentEvents.map(item => item.id), ['visible-old']);
+    await fs.rm(path.join(project, 'test-results'), { recursive: true });
+    activity = await get('/api/events');
+    assert.deepEqual(activity.events.map(item => item.id), ['visible-old']);
     await fs.writeFile(path.join(project, 'new.ts'), 'export const ready = true;\n');
     tree = await get('/api/tree');
     assert.deepEqual(tree.tree.map(item => item.path), ['.gitignore', 'new.ts', 'notes.txt']);
