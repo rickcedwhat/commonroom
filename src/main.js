@@ -48,7 +48,7 @@ $('#app').innerHTML = `
       <button id="questions-shortcut" class="top-action" type="button">Questions <span id="question-count">0</span></button>
     </header>
     <div class="work-area">
-      <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span id="file-count"></span></div><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div></aside>
+      <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span class="explorer-head-actions"><span id="file-count"></span><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
       <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
       <main class="main-area">
         <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
@@ -133,8 +133,9 @@ window.addEventListener('resize', () => {
   setPaneWidth('panel', preferredWidths.panel);
 });
 
-function notice(message, type = 'info') {
+function notice(message, type = 'info', action = null) {
   const el = $('#notice'); el.textContent = message; el.className = `notice ${type}`;
+  if (action) { const button = document.createElement('button'); button.textContent = action.label; button.onclick = action.run; el.append(button); }
 }
 function clearNotice() { $('#notice').className = 'notice hidden'; }
 function updateUrl() {
@@ -214,13 +215,15 @@ function eventSummary(event) {
   if (event.kind === 'context') return `${event.actor} added project context`;
   if (event.kind === 'summary') return event.title;
   if (event.kind === 'review') return 'Cedrick marked the project reviewed';
-  if (event.kind === 'edit') return event.actor === 'Unknown' ? `Unattributed ${event.changeType === 'directory' ? 'directory' : 'change'}: ${event.path}` : event.actor === 'Cedrick' ? `Edited ${event.path}` : `${event.actor} ${event.changeType === 'directory' || event.changeType === 'create' ? 'created' : 'edited'} ${event.path}`;
+  if (event.kind === 'edit') return event.actor === 'Unknown' ? `Unattributed ${event.changeType === 'directory' ? 'directory' : 'change'}: ${event.path}` : event.actor === 'Cedrick' ? `${({ create: 'Created', directory: 'Created', rename: 'Renamed', delete: 'Deleted' })[event.changeType] || 'Edited'} ${event.path}` : `${event.actor} ${event.changeType === 'directory' || event.changeType === 'create' ? 'created' : 'edited'} ${event.path}`;
   if (event.kind === 'thread') return `${event.actor} started a thread`;
   if (event.kind === 'reply') return `${event.actor} replied to a thread`;
   return event.kind;
 }
 function eventCard(event, section) {
-  return `<div class="event-row ${event.actor === 'Unknown' ? 'unattributed' : ''}" data-event-id="${escapeHtml(event.id)}" data-section="${section}"><button class="event-card" data-action="event" data-event-file="${event.changeType === 'directory' ? '' : escapeHtml(event.path || '')}" data-event-directory="${event.changeType === 'directory' ? escapeHtml(event.path) : ''}" data-event-line="${event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong>${event.kind === 'summary' ? `<span class="event-description">${escapeHtml(event.description)}${event.paths?.length > 1 ? ` · ${event.paths.length} files` : ''}</span>` : ''}<small>${event.kind === 'summary' ? 'Agent summary · ' : ''}${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}${event.observedAs ? ' · first observed as Unknown' : ''}</small></span></button>${event.actor === 'Unknown' ? `<button class="unknown-info" data-action="info" title="This change was observed on disk but was not reported through the Commonroom agent bridge. If an agent made it, ask that agent to use the bridge." aria-label="Why is this change Unknown?">ⓘ</button><button class="copy-agent" data-action="copy" data-copy-path="${escapeHtml(event.path)}">Copy instructions for agent</button>` : ''}</div>`;
+  const directory = event.entryType === 'directory' || event.changeType === 'directory';
+  const available = event.changeType !== 'delete';
+  return `<div class="event-row ${event.actor === 'Unknown' ? 'unattributed' : ''}" data-event-id="${escapeHtml(event.id)}" data-section="${section}"><button class="event-card" data-action="event" data-event-file="${available && !directory ? escapeHtml(event.path || '') : ''}" data-event-directory="${available && directory ? escapeHtml(event.path) : ''}" data-event-line="${event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong>${event.kind === 'summary' ? `<span class="event-description">${escapeHtml(event.description)}${event.paths?.length > 1 ? ` · ${event.paths.length} files` : ''}</span>` : ''}<small>${event.kind === 'summary' ? 'Agent summary · ' : ''}${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}${event.observedAs ? ' · first observed as Unknown' : ''}</small></span></button>${event.actor === 'Unknown' ? `<button class="unknown-info" data-action="info" title="This change was observed on disk but was not reported through the Commonroom agent bridge. If an agent made it, ask that agent to use the bridge." aria-label="Why is this change Unknown?">ⓘ</button><button class="copy-agent" data-action="copy" data-copy-path="${escapeHtml(event.path)}">Copy instructions for agent</button>` : ''}</div>`;
 }
 function visibleEvents(events) {
   const byId = new Map();
@@ -410,12 +413,12 @@ async function openFile(file, line = null) {
   try {
     if (!tab.model) {
       const data = await (tab.loadPromise ||= api(`/api/file?${fileQuery(file)}`));
-      if (projectId !== state.project || !state.tabs.includes(tab)) return;
+      if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
       if (!tab.model) tab.model = monaco.editor.createModel(data.content, fileLanguage(file), monaco.Uri.parse(`commonroom:///${state.project}/${file}`));
       tab.hash = data.hash; tab.savedContent = data.content; tab.conflict = false;
       tab.loadPromise = null;
     }
-    if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab)) return;
+    if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
     state.loading = true;
     state.file = file; state.lineTarget = line; state.activeThread = null;
     state.hash = tab.hash; state.savedContent = tab.savedContent; state.conflict = tab.conflict; hoverLine = 0;
@@ -428,10 +431,11 @@ async function openFile(file, line = null) {
     if (line) editor.revealLineInCenter(line), editor.setPosition({ lineNumber: line, column: 1 });
     persistTabs(); updateUrl(); renderTabs(); renderTree(); renderPanel(); renderDecorations(); refreshReviewDiff(); editor.focus();
   } catch (error) {
-    if (projectId === state.project && state.tabs.includes(tab) && !tab.model) { state.tabs.splice(state.tabs.indexOf(tab), 1); renderTabs(); persistTabs(); }
+    if (requestId !== state.openRequestId || projectId !== state.project || tab.path !== file) return;
+    if (state.tabs.includes(tab) && !tab.model) { state.tabs.splice(state.tabs.indexOf(tab), 1); renderTabs(); persistTabs(); }
     notice(error.message, 'error');
   }
-  finally { state.loading = false; }
+  finally { if (requestId === state.openRequestId) state.loading = false; }
 }
 async function saveFile() {
   if (state.saving) { await new Promise(resolve => setTimeout(resolve, 100)); return saveFile(); }
@@ -488,13 +492,15 @@ editor.onMouseDown(e => {
     else openComposer(e.target.position?.lineNumber);
   }
 });
-async function closeTab(file) {
+async function closeTab(file, expectedProject = state.project) {
+  if (expectedProject !== state.project) return;
   const tab = state.tabs.find(item => item.path === file);
   if (!tab) return;
   if (file === state.file) {
     clearTimeout(state.saveTimer);
     if (editor.getValue() !== state.savedContent) await saveFile();
   }
+  if (expectedProject !== state.project) return;
   const index = state.tabs.indexOf(tab);
   if (index < 0) return;
   if (tab.model && tab.model.getValue() !== tab.savedContent && !confirm(`Discard unsaved changes in ${file}?`)) return;
@@ -507,12 +513,14 @@ async function closeTab(file) {
     if (next) await openFile(next.path);
     else { $('#editor').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; state.reviewDiff = null; state.reviewDiffKey = ''; renderReviewDecorations(); renderTree(); renderPanel(); updateUrl(); }
   }
+  if (expectedProject !== state.project) return;
   persistTabs(); renderTabs();
 }
 $('#panel-close').onclick = hidePanel;
 $('#panel-open').onclick = () => showPanel(state.panel);
 $('#questions-shortcut').onclick = () => { state.activeThread = null; state.anchor = null; state.threadsScope = 'all'; showPanel('threads'); };
 $('#project-select').onchange = async e => {
+  $('#explorer-cancel').click(); closeExplorerMenu();
   clearTimeout(state.saveTimer);
   if (state.file && editor.getValue() !== state.savedContent) await saveFile();
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
@@ -522,6 +530,98 @@ $('#project-select').onchange = async e => {
   $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
   state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; storageSet('commonroom-project', state.project); await loadProject();
 };
+let explorerAction = null;
+let explorerMutationBusy = false;
+function closeExplorerMenu() { $('#explorer-menu').classList.add('hidden'); }
+function showExplorerMenu(x, y, path = '', type = 'root') {
+  const menu = $('#explorer-menu');
+  menu.innerHTML = `${type !== 'file' ? '<button type="button" role="menuitem" data-fs-action="create-file">New File</button><button type="button" role="menuitem" data-fs-action="create-directory">New Folder</button>' : ''}${type !== 'root' ? '<button type="button" role="menuitem" data-fs-action="rename">Rename</button><button type="button" role="menuitem" data-fs-action="delete">Move to Trash</button>' : ''}`;
+  menu.dataset.path = path; menu.dataset.type = type; menu.classList.remove('hidden');
+  menu.style.left = `${Math.min(x, window.innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - menu.offsetHeight - 8)}px`;
+  menu.querySelector('button')?.focus();
+}
+function pathWithin(path, parent) { return path === parent || path.startsWith(`${parent}/`); }
+function affectedDirty(path) { return state.tabs.some(tab => pathWithin(tab.path, path) && tab.model && tab.model.getValue() !== tab.savedContent); }
+async function explorerMutation(action, path, newPath = '') {
+  if (explorerMutationBusy) return;
+  const projectId = state.project;
+  if ((action === 'delete' || action === 'rename') && (affectedDirty(path) || state.saving)) { notice('Save or close unsaved tabs in this path first.', 'error'); return; }
+  if (action === 'delete' && !confirm(`Move ${path} to Commonroom Trash? You can undo this action.`)) return;
+  explorerMutationBusy = true;
+  const protectEditor = action === 'delete' || action === 'rename';
+  if (protectEditor) editor.updateOptions({ readOnly: true });
+  try {
+    const result = await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, action, path, newPath }) });
+    if (projectId !== state.project) return;
+    if (action === 'rename') {
+      const moved = value => pathWithin(value, path) ? `${newPath}${value.slice(path.length)}` : value;
+      const nextActive = state.file && pathWithin(state.file, path) ? moved(state.file) : '';
+      if (nextActive) { const tab = activeTab(); if (tab) { tab.viewState = editor.saveViewState(); tab.position = editor.getPosition(); } clearTimeout(state.saveTimer); editor.setModel(null); state.file = nextActive; state.hash = ''; state.savedContent = ''; state.anchor = null; state.activeThread = null; state.openRequestId++; }
+      if (state.tabs.some(tab => pathWithin(tab.path, path) && tab.loadPromise)) state.openRequestId++;
+      for (const tab of state.tabs) if (pathWithin(tab.path, path)) { tab.model?.dispose(); tab.model = null; tab.loadPromise = null; tab.path = moved(tab.path); }
+      persistTabs(); renderTabs(); updateUrl();
+      await pollAfterMutation();
+      if (projectId !== state.project) return;
+      if (nextActive) await openFile(nextActive);
+      else renderTree();
+      if (projectId !== state.project) return;
+      notice(`Renamed to ${newPath}.`);
+    } else if (action === 'delete') {
+      await pollAfterMutation();
+      if (projectId !== state.project) return;
+      for (const tab of state.tabs.filter(tab => pathWithin(tab.path, path))) {
+        if (projectId !== state.project) return;
+        await closeTab(tab.path, projectId);
+      }
+      if (projectId !== state.project) return;
+      notice(`Moved ${path} to Commonroom Trash.`, 'info', { label: 'Undo', run: async () => {
+        try { await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, action: 'restore', trashId: result.trashId }) }); if (projectId !== state.project) return; await pollAfterMutation(); if (projectId === state.project) notice(`Restored ${path}.`); }
+        catch (error) { if (projectId === state.project) notice(error.message, 'error'); }
+      } });
+    } else {
+      const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+      if (parent) rememberFolder(parent, true);
+      await pollAfterMutation();
+      if (projectId !== state.project) return;
+      if (action === 'create-file') await openFile(path);
+      if (projectId !== state.project) return;
+      notice(`Created ${path}.`);
+    }
+  } catch (error) { if (projectId === state.project) notice(error.message, 'error'); }
+  finally { if (protectEditor) editor.updateOptions({ readOnly: false }); explorerMutationBusy = false; }
+}
+function startExplorerAction(action, path = '', type = 'root') {
+  if (explorerMutationBusy) return;
+  closeExplorerMenu();
+  if (action === 'delete') { explorerMutation(action, path); return; }
+  explorerAction = { action, path, type, projectId: state.project };
+  const form = $('#explorer-form'), name = $('#explorer-name');
+  $('#explorer-form-label').textContent = `${action === 'rename' ? 'Rename' : action === 'create-file' ? 'New file in' : 'New folder in'} ${action === 'rename' ? path : type === 'file' ? (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '') || 'project root' : path || 'project root'}`;
+  form.querySelector('button[type="submit"]').textContent = action === 'rename' ? 'Rename' : 'Create';
+  form.classList.remove('hidden'); name.value = action === 'rename' ? path.split('/').at(-1) : ''; name.focus(); name.select();
+}
+$('#explorer-add').onclick = event => { const rect = event.currentTarget.getBoundingClientRect(); showExplorerMenu(rect.left, rect.bottom, '', 'root'); };
+$('#explorer-menu').addEventListener('click', event => { const action = event.target.closest('[data-fs-action]')?.dataset.fsAction; if (action) startExplorerAction(action, $('#explorer-menu').dataset.path, $('#explorer-menu').dataset.type); });
+$('#explorer-cancel').onclick = () => { explorerAction = null; $('#explorer-form').classList.add('hidden'); };
+$('#explorer-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!explorerAction) return;
+  const name = $('#explorer-name').value.trim();
+  if (!name || name === '.' || name === '..' || /[\\/\0]/.test(name)) { notice('Use a single valid file or folder name.', 'error'); return; }
+  const { action, path, type, projectId } = explorerAction;
+  if (projectId !== state.project) { $('#explorer-cancel').click(); return; }
+  const parent = action === 'rename' || type === 'file' ? path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '' : path;
+  const destination = parent ? `${parent}/${name}` : name;
+  explorerAction = null; $('#explorer-form').classList.add('hidden');
+  await explorerMutation(action, action === 'rename' ? path : destination, destination);
+});
+$('#file-tree').addEventListener('contextmenu', event => {
+  const file = event.target.closest('[data-file]'), folder = event.target.closest('[data-folder]');
+  event.preventDefault(); showExplorerMenu(event.clientX, event.clientY, file?.dataset.file || folder?.dataset.folder || '', file ? 'file' : folder ? 'directory' : 'root');
+});
+document.addEventListener('click', event => { if (!event.target.closest('#explorer-menu, #explorer-add')) closeExplorerMenu(); });
+document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeExplorerMenu(); if (explorerAction) $('#explorer-cancel').click(); } });
 $('#file-tree').addEventListener('click', e => {
   const folder = e.target.closest('summary')?.closest('details.folder');
   if (folder) return;
@@ -594,9 +694,16 @@ async function loadProject() {
 }
 window.addEventListener('beforeunload', () => { const tab = activeTab(); if (tab) { tab.position = editor.getPosition(); persistTabs(); } });
 let workspacePollActive = false;
+let workspacePollDone = Promise.resolve();
+async function pollAfterMutation() {
+  if (workspacePollActive) await workspacePollDone;
+  await pollWorkspace();
+}
 async function pollWorkspace() {
-  if (workspacePollActive) return;
+  if (workspacePollActive) return workspacePollDone;
   workspacePollActive = true;
+  let finishPoll;
+  workspacePollDone = new Promise(resolve => { finishPoll = resolve; });
   try {
     const projectId = state.project;
     const data = await api(`/api/tree?project=${encodeURIComponent(projectId)}`);
@@ -651,7 +758,7 @@ async function pollWorkspace() {
     state.hash = file.hash; state.savedContent = file.content; state.conflict = false;
     tab.hash = file.hash; tab.savedContent = file.content; tab.conflict = false;
     $('#save-state').textContent = 'Updated on disk'; renderTabs(); await refreshSide();
-  } catch {} finally { workspacePollActive = false; }
+  } catch {} finally { workspacePollActive = false; finishPoll(); }
 }
 async function init() {
   try {

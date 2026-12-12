@@ -17,7 +17,16 @@ await store.load();
 const port = Number(process.env.PORT || 4011);
 const host = '127.0.0.1';
 const dashboardConfig = process.env.LOCAL_DEV_DASHBOARD_CONFIG || path.join(os.homedir(), 'Documents/Projects/local-dev-dashboard/projects.json');
-const ignored = new Set(['.git', 'node_modules', 'dist', '.next', '.commonroom', 'coverage']);
+const ignored = new Set(['.git', 'node_modules', 'dist', '.next', '.commonroom', '.commonroom-trash', 'coverage']);
+const projectLocks = new Map();
+function withProjectLock(id, operation) {
+  const previous = projectLocks.get(id) || Promise.resolve();
+  const current = previous.then(operation);
+  const settled = current.then(() => {}, () => {});
+  projectLocks.set(id, settled);
+  settled.then(() => { if (projectLocks.get(id) === settled) projectLocks.delete(id); });
+  return current;
+}
 
 function fail(status, message) { const error = new Error(message); error.status = status; throw error; }
 function json(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); }
@@ -50,6 +59,67 @@ async function safeFile(project, relative) {
   const stat = await fs.stat(full);
   if (!stat.isFile() || stat.size > 1_000_000) fail(413, 'Only text files up to 1 MB are supported');
   return full;
+}
+function validPath(relative) {
+  if (typeof relative !== 'string' || !relative || path.isAbsolute(relative) || relative.includes('\\')
+    || relative.split('/').some(part => !part || part === '.' || part === '..' || part.includes('\0') || ignored.has(part))) fail(400, 'Invalid path');
+  return relative;
+}
+async function projectPath(project, relative, existing = true) {
+  validPath(relative);
+  const base = await fs.realpath(project.directory);
+  const full = path.resolve(base, relative);
+  if (!full.startsWith(`${base}${path.sep}`)) fail(403, 'Path is outside the project');
+  const parent = await fs.realpath(path.dirname(full)).catch(() => fail(404, 'Parent folder not found'));
+  if (!parent.startsWith(`${base}${path.sep}`) && parent !== base) fail(403, 'Parent folder is outside the project');
+  if (parent !== path.dirname(full)) fail(400, 'Symlinked folders are not supported');
+  if (!(await fs.stat(parent)).isDirectory()) fail(400, 'Parent is not a folder');
+  if (!existing) return full;
+  const stat = await fs.lstat(full).catch(() => fail(404, 'Path not found'));
+  if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) fail(400, 'Unsupported path');
+  return { full, stat };
+}
+async function moveNoReplace(source, destination, isDirectory) {
+  try {
+    if (isDirectory) {
+      try { await execFileAsync('python3', [path.join(root, 'bin/rename-no-replace.py'), source, destination], { timeout: 10000 }); }
+      catch (error) { if (error.code === 17) fail(409, 'Name already exists'); throw error; }
+    } else {
+      await fs.link(source, destination);
+      try { await fs.unlink(source); }
+      catch (error) { await fs.unlink(destination).catch(() => {}); throw error; }
+    }
+  } catch (error) { if (error.code === 'EEXIST' || error.code === 'ENOTEMPTY') fail(409, 'Name already exists'); throw error; }
+}
+function pathMetadata(state, projectId, relative) {
+  const selected = key => key === relative || key.startsWith(`${relative}/`);
+  const snapshots = Object.fromEntries(Object.entries(state.snapshots).filter(([key]) => key.startsWith(`${projectId}:`) && selected(key.slice(projectId.length + 1))));
+  const seenPaths = Object.fromEntries(Object.entries(state.seenPaths?.[projectId] || {}).filter(([key]) => selected(key)));
+  const reviewBases = Object.fromEntries(Object.entries(state.reviewBases?.[projectId] || {}).filter(([key]) => selected(key)));
+  return { snapshots, seenPaths, reviewBases };
+}
+function moveStoredPaths(state, projectId, from, to) {
+  const move = value => value === from ? to : value?.startsWith(`${from}/`) ? `${to}${value.slice(from.length)}` : value;
+  const prefix = `${projectId}:`;
+  for (const [key, value] of Object.entries(state.snapshots)) {
+    if (!key.startsWith(prefix)) continue;
+    const next = move(key.slice(prefix.length).replace(/\/$/, ''));
+    if (next === key.slice(prefix.length).replace(/\/$/, '')) continue;
+    delete state.snapshots[key]; state.snapshots[`${prefix}${next}${key.endsWith('/') ? '/' : ''}`] = value;
+  }
+  for (const collection of [state.seenPaths?.[projectId], state.reviewBases?.[projectId]]) {
+    if (!collection) continue;
+    for (const [key, value] of Object.entries(collection)) {
+      const next = move(key);
+      if (next !== key) { delete collection[key]; collection[next] = value; }
+    }
+  }
+  for (const thread of state.threads) if (thread.projectId === projectId) thread.path = move(thread.path);
+  for (const event of state.events) if (event.projectId === projectId && event.path) event.path = move(event.path);
+  for (const summary of state.summaries) if (summary.projectId === projectId) {
+    summary.path = move(summary.path);
+    if (summary.paths) summary.paths = summary.paths.map(move);
+  }
 }
 async function readText(file) {
   const bytes = await fs.readFile(file);
@@ -110,17 +180,94 @@ async function api(req, res, url) {
   const projectId = url.searchParams.get('project') || (req.method === 'GET' ? '' : undefined);
   if (route === '/api/tree' && req.method === 'GET') {
     const project = await projectFor(projectId);
+    return withProjectLock(project.id, async () => {
     const nodes = await tree(project.directory);
     await scanProject(project, nodes);
     return json(res, 200, { tree: nodes, branch: await gitBranch(project.directory) });
+    });
+  }
+  if (route === '/api/fs' && req.method === 'POST') {
+    const data = await body(req);
+    const project = await projectFor(data.project);
+    return withProjectLock(project.id, async () => {
+    if (data.action === 'create-file' || data.action === 'create-directory') {
+      const full = await projectPath(project, data.path, false);
+      if (data.path.endsWith('.lock')) fail(400, 'Lock files are hidden from Explorer');
+      try {
+        if (data.action === 'create-file') { const handle = await fs.open(full, 'wx'); await handle.close(); }
+        else await fs.mkdir(full);
+      } catch (error) { if (error.code === 'EEXIST') fail(409, 'Name already exists'); throw error; }
+      await store.update(state => {
+        const directory = data.action === 'create-directory';
+        state.snapshots[store.key(project.id, directory ? `${data.path}/` : data.path)] = { hash: directory ? 'directory' : digest(''), content: directory ? undefined : '', observedAt: new Date().toISOString() };
+        if (!directory) ((state.seenPaths ||= {})[project.id] ||= {})[data.path] = 'seen';
+        recordEdit(state.events, { projectId: project.id, path: data.path, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: null, afterHash: directory ? 'directory' : digest(''), changeType: directory ? 'directory' : 'create' });
+      });
+      return json(res, 201, { path: data.path, type: data.action === 'create-file' ? 'file' : 'directory' });
+    }
+    if (data.action === 'rename') {
+      const { full, stat } = await projectPath(project, data.path);
+      const next = await projectPath(project, data.newPath, false);
+      if (data.newPath.endsWith('.lock') || data.newPath === data.path || (stat.isDirectory() && data.newPath.startsWith(`${data.path}/`))) fail(400, 'Invalid destination');
+      await moveNoReplace(full, next, stat.isDirectory());
+      try { await store.updateAtomic(state => {
+        moveStoredPaths(state, project.id, data.path, data.newPath);
+        recordEdit(state.events, { projectId: project.id, path: data.newPath, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: data.path, afterHash: data.newPath, changeType: 'rename', entryType: stat.isDirectory() ? 'directory' : 'file' });
+      }); }
+      catch (error) { await moveNoReplace(next, full, stat.isDirectory()).catch(() => {}); throw error; }
+      return json(res, 200, { path: data.newPath, previousPath: data.path, type: stat.isDirectory() ? 'directory' : 'file' });
+    }
+    if (data.action === 'delete') {
+      const { full, stat } = await projectPath(project, data.path);
+      const trash = path.join(await fs.realpath(project.directory), '.commonroom-trash');
+      await fs.mkdir(trash, { recursive: true, mode: 0o700 });
+      if (!(await fs.lstat(trash)).isDirectory()) fail(400, 'Invalid Trash folder');
+      const id = randomUUID(), destination = path.join(trash, id);
+      await fs.rename(full, destination);
+      const metadata = pathMetadata(store.state, project.id, data.path);
+      try { await fs.writeFile(`${destination}.json`, JSON.stringify({ path: data.path, type: stat.isDirectory() ? 'directory' : 'file', metadata }), { flag: 'wx', mode: 0o600 }); }
+      catch (error) { await fs.rename(destination, full); throw error; }
+      try { await store.updateAtomic(state => {
+        const prefix = `${project.id}:${data.path}`;
+        for (const key of Object.keys(state.snapshots)) if (key === prefix || key.startsWith(`${prefix}/`)) delete state.snapshots[key];
+        for (const collection of [state.seenPaths?.[project.id], state.reviewBases?.[project.id]]) if (collection) for (const key of Object.keys(collection)) if (key === data.path || key.startsWith(`${data.path}/`)) delete collection[key];
+        recordEdit(state.events, { projectId: project.id, path: data.path, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: stat.isDirectory() ? 'directory' : 'file', afterHash: null, changeType: 'delete' });
+      }); }
+      catch (error) { await fs.rename(destination, full); await fs.unlink(`${destination}.json`); throw error; }
+      return json(res, 200, { path: data.path, type: stat.isDirectory() ? 'directory' : 'file', trashId: id });
+    }
+    if (data.action === 'restore') {
+      if (typeof data.trashId !== 'string' || !/^[0-9a-f-]{36}$/.test(data.trashId)) fail(400, 'Invalid trash item');
+      const trash = path.join(await fs.realpath(project.directory), '.commonroom-trash');
+      const source = path.join(trash, data.trashId);
+      if (!(await fs.lstat(trash).catch(() => fail(404, 'Trash not found'))).isDirectory()) fail(400, 'Invalid Trash folder');
+      if ((await fs.lstat(source).catch(() => fail(404, 'Trash item not found'))).isSymbolicLink()) fail(400, 'Invalid Trash item');
+      const manifest = JSON.parse(await fs.readFile(`${source}.json`, 'utf8').catch(() => fail(404, 'Trash item not found')));
+      const target = await projectPath(project, manifest.path, false);
+      const isDirectory = manifest.type === 'directory';
+      await moveNoReplace(source, target, isDirectory);
+      try { await store.updateAtomic(state => {
+        Object.assign(state.snapshots, manifest.metadata?.snapshots || {});
+        Object.assign(((state.seenPaths ||= {})[project.id] ||= {}), manifest.metadata?.seenPaths || {});
+        Object.assign(((state.reviewBases ||= {})[project.id] ||= {}), manifest.metadata?.reviewBases || {});
+        recordEdit(state.events, { projectId: project.id, path: manifest.path, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: null, afterHash: isDirectory ? 'directory' : 'file', changeType: 'restore', entryType: manifest.type });
+      }); }
+      catch (error) { await moveNoReplace(target, source, isDirectory).catch(() => {}); throw error; }
+      await fs.unlink(`${source}.json`).catch(() => {});
+      return json(res, 200, { path: manifest.path, type: manifest.type });
+    }
+    fail(400, 'Unknown file action');
+    });
   }
   if (route === '/api/file' && req.method === 'GET') {
     const project = await projectFor(projectId);
+    return withProjectLock(project.id, async () => {
     const relative = url.searchParams.get('path');
     if (!store.state.snapshots[store.key(project.id, relative)]) await scanProject(project, await tree(project.directory));
     const content = await readText(await safeFile(project, relative));
     const hash = await store.observe(project.id, relative, content);
     return json(res, 200, { path: relative, content, hash });
+    });
   }
   if (route === '/api/file' && req.method === 'PUT') {
     const data = await body(req);
