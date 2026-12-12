@@ -38,7 +38,7 @@ const stamp = value => value ? new Date(value).toLocaleString(undefined, { dateS
 const fileLanguage = file => ({ ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json', py: 'python', md: 'markdown', css: 'css', html: 'html', mjs: 'javascript' })[file.split('.').pop()] || 'plaintext';
 const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif']);
 const unsupportedMediaExtensions = new Set(['bmp', 'tif', 'tiff', 'ico', 'heic', 'pdf', 'mp3', 'wav', 'ogg', 'mp4', 'mov', 'webm']);
-const fileExtension = file => file.split('.').at(-1).toLowerCase();
+const fileExtension = file => { const name = file.split('/').at(-1), dot = name.lastIndexOf('.'); return dot > 0 ? name.slice(dot + 1).toLowerCase() : ''; };
 const isImageFile = file => imageExtensions.has(fileExtension(file));
 const isUnsupportedMedia = file => unsupportedMediaExtensions.has(fileExtension(file));
 const mediaUrl = file => `/api/media?project=${encodeURIComponent(state.project)}&path=${encodeURIComponent(file)}`;
@@ -404,8 +404,11 @@ async function refreshReviewDiff() {
 function updateMediaZoom(tab = activeTab()) {
   if (!tab?.media || tab !== activeTab()) return;
   const image = $('#media-image');
+  const viewport = $('#media-viewport');
   const zoom = tab.media.zoom ?? 'fit';
   image.classList.toggle('fit', zoom === 'fit');
+  image.style.maxWidth = zoom === 'fit' ? `${Math.max(1, viewport.clientWidth - 40)}px` : '';
+  image.style.maxHeight = zoom === 'fit' ? `${Math.max(1, viewport.clientHeight - 40)}px` : '';
   image.style.width = zoom === 'fit' || !image.naturalWidth ? '' : `${Math.round(image.naturalWidth * zoom)}px`;
   image.style.height = zoom === 'fit' || !image.naturalHeight ? '' : `${Math.round(image.naturalHeight * zoom)}px`;
   $('#media-fit').classList.toggle('selected', zoom === 'fit');
@@ -416,6 +419,7 @@ function updateMediaZoom(tab = activeTab()) {
   $('#media-actual').disabled = !tab.media.mime;
   $('#media-fit').disabled = !tab.media.mime;
 }
+new ResizeObserver(() => updateMediaZoom()).observe($('#media-viewport'));
 function renderMediaPreview(tab) {
   const image = $('#media-image');
   const message = $('#media-message');
@@ -423,19 +427,19 @@ function renderMediaPreview(tab) {
   $('#media-details').textContent = media.mime ? `${media.mime.replace('image/', '').toUpperCase()} · ${(media.size / 1024 / 1024).toFixed(2)} MB` : 'Preview unavailable';
   image.removeAttribute('src');
   image.classList.add('hidden');
-  if (!media.mime) { message.textContent = media.error; message.classList.remove('hidden'); updateMediaZoom(tab); return; }
+  if (!media.mime) { message.textContent = media.error; message.classList.remove('hidden'); $('#cursor-position').textContent = ''; updateMediaZoom(tab); return; }
   message.textContent = 'Loading image…'; message.classList.remove('hidden');
   image.alt = `Preview of ${tab.path}`;
   image.onload = () => {
-    if (activeTab() !== tab) return;
+    if (activeTab() !== tab || tab.media !== media) return;
     message.classList.add('hidden'); image.classList.remove('hidden');
     $('#media-details').textContent = `${image.naturalWidth} × ${image.naturalHeight} · ${media.mime.replace('image/', '').toUpperCase()} · ${(media.size / 1024 / 1024).toFixed(2)} MB`;
     $('#cursor-position').textContent = `${image.naturalWidth} × ${image.naturalHeight} pixels`;
     updateMediaZoom(tab);
   };
   image.onerror = () => {
-    if (activeTab() !== tab) return;
-    image.classList.add('hidden'); message.textContent = 'This image could not be displayed.'; message.classList.remove('hidden');
+    if (activeTab() !== tab || tab.media !== media) return;
+    image.classList.add('hidden'); message.textContent = 'This image could not be displayed.'; message.classList.remove('hidden'); $('#cursor-position').textContent = '';
   };
   image.src = `${mediaUrl(tab.path)}&v=${encodeURIComponent(media.modifiedAt)}`;
   updateMediaZoom(tab);
@@ -446,7 +450,7 @@ for (const [id, value] of [['media-fit', 'fit'], ['media-actual', 1]]) {
 for (const [id, direction] of [['media-zoom-in', 1], ['media-zoom-out', -1]]) {
   $(`#${id}`).onclick = () => {
     const tab = activeTab(); if (!tab?.media?.mime) return;
-    const current = tab.media.zoom === 'fit' ? 1 : tab.media.zoom;
+    const current = (tab.media.zoom ?? 'fit') === 'fit' ? 1 : tab.media.zoom;
     tab.media.zoom = Math.max(0.25, Math.min(4, Math.round((current + direction * 0.25) * 100) / 100));
     updateMediaZoom(tab);
   };
@@ -823,9 +827,11 @@ async function pollWorkspace() {
       else { $('#editor').classList.add('hidden'); $('#media-preview').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; $('#cursor-position').textContent = ''; $('#status-help').textContent = '⌘⌥M to comment'; renderPanel(); }
     }
     const tab = activeTab(), model = editor.getModel();
-    if (tab?.media?.mime && isImageFile(tab.path)) {
-      const media = await api(`/api/media/info?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(tab.path)}`).catch(() => null);
-      if (projectId === state.project && activeTab() === tab && media && (media.modifiedAt !== tab.media.modifiedAt || media.size !== tab.media.size)) {
+    if (tab?.media && isImageFile(tab.path)) {
+      const media = await api(`/api/media/info?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(tab.path)}`).catch(error => ({ error: error.message }));
+      if (projectId === state.project && activeTab() === tab && (media.mime
+        ? !tab.media.mime || media.modifiedAt !== tab.media.modifiedAt || media.size !== tab.media.size
+        : tab.media.error !== media.error)) {
         tab.media = { ...media, zoom: tab.media.zoom }; renderMediaPreview(tab);
       }
       return;

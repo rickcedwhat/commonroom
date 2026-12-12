@@ -10,6 +10,7 @@ import os from 'node:os';
 import { digest, changedLines, recordEdit, pendingReviewEvents } from './lib/core.mjs';
 import { StateStore } from './lib/state.mjs';
 import { lineDiff } from './lib/line-diff.mjs';
+import { readLimitedBytes } from './lib/media.mjs';
 
 const execFileAsync = promisify(execFile);
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -85,7 +86,13 @@ async function safeImage(project, relative, includeBytes = false) {
     const bytes = Buffer.alloc(16);
     await handle.read(bytes, 0, bytes.length, 0);
     if (!matchesImageType(bytes, mime)) fail(415, 'File content does not match its image format');
-    return { mime, size: stat.size, modifiedAt: stat.mtimeMs, bytes: includeBytes ? await handle.readFile() : null };
+    let content = null;
+    if (includeBytes) {
+      const result = await readLimitedBytes(handle, maxImageBytes);
+      if (result.exceeded) fail(413, 'Image is too large to preview (20 MB limit)');
+      content = result.bytes;
+    }
+    return { mime, size: content?.length ?? stat.size, modifiedAt: stat.mtimeMs, bytes: content };
   } finally { await handle.close(); }
 }
 function validPath(relative) {
