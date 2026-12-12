@@ -169,9 +169,15 @@ function readFolderStates() {
 }
 let folderStates = readFolderStates();
 function rememberFolder(path, open) {
+  folderStates = readFolderStates();
   folderStates.set(path, open);
   storageSet(folderStorageKey(), JSON.stringify(Object.fromEntries(folderStates)));
 }
+window.addEventListener('storage', event => {
+  if (event.key !== folderStorageKey()) return;
+  folderStates = readFolderStates();
+  renderTree();
+});
 function pendingEvents() {
   return state.pending;
 }
@@ -186,6 +192,17 @@ function renderTree() {
     return `<button class="tree-file ${item.path === state.file ? 'active' : ''}" data-file="${escapeHtml(item.path)}" style="--depth:${depth}" title="${escapeHtml(item.path)}"><span class="tree-file-name">${escapeHtml(item.name)}</span>${changed.has(item.path) ? '<span class="change-dot" aria-label="Changed since review"></span>' : ''}</button>`;
   }
   tree.innerHTML = state.tree.map(item => node(item, 0)).join('');
+  const projectId = state.project;
+  for (const folder of tree.querySelectorAll('details.folder')) {
+    const initiallyOpen = folder.open;
+    let firstToggle = true;
+    folder.addEventListener('toggle', () => {
+      if (!folder.isConnected || projectId !== state.project) return;
+      if (firstToggle && folder.open === initiallyOpen) { firstToggle = false; return; }
+      firstToggle = false;
+      rememberFolder(folder.dataset.folder, folder.open);
+    });
+  }
   tree.scrollTop = scrollTop;
   if (focusedFile) [...tree.querySelectorAll('[data-file]')].find(el => el.dataset.file === focusedFile)?.focus({ preventScroll: true });
   else if (focusedFolder) [...tree.querySelectorAll('[data-folder]')].find(el => el.dataset.folder === focusedFolder)?.querySelector('summary')?.focus({ preventScroll: true });
@@ -504,7 +521,7 @@ $('#project-select').onchange = async e => {
 };
 $('#file-tree').addEventListener('click', e => {
   const folder = e.target.closest('summary')?.closest('details.folder');
-  if (folder) { rememberFolder(folder.dataset.folder, !folder.open); return; }
+  if (folder) return;
   const file = e.target.closest('[data-file]')?.dataset.file;
   if (file) { $('.explorer').classList.remove('mobile-open'); openFile(file); }
 });
@@ -547,7 +564,10 @@ $('#panel-content').addEventListener('click', async e => {
 
 async function loadProject() {
   try {
-    const data = await api(`/api/tree?${projectQuery()}`); state.tree = data.tree; state.branch = data.branch; renderTree();
+    const projectId = state.project;
+    const data = await api(`/api/tree?project=${encodeURIComponent(projectId)}`);
+    if (projectId !== state.project) return;
+    state.tree = data.tree; state.branch = data.branch; renderTree();
     const allFiles = (items) => items.flatMap(item => item.type === 'file' ? [item.path] : allFiles(item.children || []));
     const available = new Set(allFiles(state.tree));
     let stored = {};
@@ -557,7 +577,9 @@ async function loadProject() {
     if (state.file && !available.has(state.file)) state.file = '';
     if (!state.file) state.file = available.has(stored.active) ? stored.active : state.tabs[0]?.path || '';
     renderTabs();
-    await refreshSide(); updateUrl();
+    await refreshSide();
+    if (projectId !== state.project) return;
+    updateUrl();
     if (state.file) await openFile(state.file, state.lineTarget);
     else if (!storedRaw) {
       const files = allFiles(state.tree).filter(file => !file.split('/').some(part => part.startsWith('.')));
@@ -594,7 +616,7 @@ async function init() {
   try {
     if (window.innerWidth < 900) hidePanel();
     state.projects = (await api('/api/projects')).projects;
-    if (!state.projects.some(p => p.id === state.project)) state.project = state.projects[0]?.id;
+    if (!state.projects.some(p => p.id === state.project)) { state.project = state.projects[0]?.id; folderStates = readFolderStates(); }
     state.reviewedId = '';
     renderProjects(); await loadProject();
     if (qs.get('thread')) { state.activeThread = qs.get('thread'); showPanel('threads'); }
