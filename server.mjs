@@ -11,6 +11,7 @@ import { digest, changedLines, recordEdit, pendingReviewEvents } from './lib/cor
 import { StateStore } from './lib/state.mjs';
 import { lineDiff } from './lib/line-diff.mjs';
 import { readLimitedBytes } from './lib/media.mjs';
+import { ignoredPaths } from './lib/git-ignore.mjs';
 
 const execFileAsync = promisify(execFile);
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -172,6 +173,32 @@ async function tree(directory, prefix = '', depth = 0) {
   }
   return result;
 }
+async function projectTree(project) {
+  const nodes = await tree(project.directory);
+  const paths = [];
+  const collect = items => { for (const item of items) { paths.push(item.path); if (item.children) collect(item.children); } };
+  collect(nodes);
+  const excluded = await ignoredPaths(project.directory, paths);
+  const visible = items => items.filter(item => !excluded.has(item.path)).map(item => item.children ? { ...item, children: visible(item.children) } : item);
+  return visible(nodes);
+}
+async function projectActivity(project) {
+  const events = store.state.events.filter(event => event.projectId === project.id);
+  const summaries = store.state.summaries.filter(summary => summary.projectId === project.id);
+  const excluded = await ignoredPaths(project.directory, [
+    ...events.map(event => event.path).filter(Boolean),
+    ...summaries.flatMap(summary => summary.paths || (summary.path ? [summary.path] : [])),
+  ]);
+  const visibleEvents = events.filter(event => !event.path || !excluded.has(event.path));
+  const visibleIds = new Set(visibleEvents.map(event => event.id));
+  const visibleSummaries = summaries.map(summary => {
+    const paths = (summary.paths || (summary.path ? [summary.path] : [])).filter(relative => !excluded.has(relative));
+    const eventIds = summary.eventIds?.filter(id => visibleIds.has(id)) || [];
+    const firstEvent = visibleEvents.find(event => eventIds.includes(event.id));
+    return { ...summary, paths, path: firstEvent?.path || paths[0], startLine: firstEvent?.startLine, eventIds };
+  }).filter(summary => summary.eventIds.length);
+  return { events: visibleEvents, summaries: visibleSummaries };
+}
 async function scanProject(project, nodes) {
   const files = [];
   const directories = [];
@@ -225,7 +252,7 @@ async function api(req, res, url) {
   if (route === '/api/tree' && req.method === 'GET') {
     const project = await projectFor(projectId);
     return withProjectLock(project.id, async () => {
-    const nodes = await tree(project.directory);
+    const nodes = await projectTree(project);
     await scanProject(project, nodes);
     return json(res, 200, { tree: nodes, branch: await gitBranch(project.directory) });
     });
@@ -307,7 +334,7 @@ async function api(req, res, url) {
     const project = await projectFor(projectId);
     return withProjectLock(project.id, async () => {
     const relative = url.searchParams.get('path');
-    if (!store.state.snapshots[store.key(project.id, relative)]) await scanProject(project, await tree(project.directory));
+    if (!store.state.snapshots[store.key(project.id, relative)]) await scanProject(project, await projectTree(project));
     const content = await readText(await safeFile(project, relative));
     const hash = await store.observe(project.id, relative, content);
     return json(res, 200, { path: relative, content, hash });
@@ -326,13 +353,13 @@ async function api(req, res, url) {
     return json(res, 200, { hash, changed: true });
   }
   if (route === '/api/events' && req.method === 'GET') {
-    await projectFor(projectId);
-    return json(res, 200, { events: store.state.events.filter(e => e.projectId === projectId).slice(-100).reverse(), summaries: store.state.summaries.filter(s => s.projectId === projectId).slice(-30) });
+    const activity = await projectActivity(await projectFor(projectId));
+    return json(res, 200, { events: activity.events.slice(-100).reverse(), summaries: activity.summaries.slice(-30) });
   }
   if (route === '/api/review' && req.method === 'GET') {
-    await projectFor(projectId);
+    const activity = await projectActivity(await projectFor(projectId));
     const checkpoint = store.state.checkpoints[projectId] || null;
-    const pending = pendingReviewEvents(store.state.events.filter(e => e.projectId === projectId), checkpoint?.id);
+    const pending = pendingReviewEvents(activity.events, checkpoint?.id);
     return json(res, 200, { checkpoint, pendingCount: pending.length, pending });
   }
   if (route === '/api/review/diff' && req.method === 'GET') {
@@ -446,8 +473,8 @@ async function api(req, res, url) {
     return json(res, 200, { hash: afterHash });
   }
   if (route === '/api/agent/context' && req.method === 'GET') {
-    await projectFor(projectId);
-    return json(res, 200, { openThreads: store.state.threads.filter(t => t.projectId === projectId && t.status === 'open'), recentEvents: store.state.events.filter(e => e.projectId === projectId).slice(-30), contextNotes: store.state.contexts[projectId] || [], api: { startSession: 'POST /api/agent/session', reportChange: 'POST /api/agent/change', reply: 'POST /api/threads/:id/reply', addContext: 'POST /api/context' } });
+    const activity = await projectActivity(await projectFor(projectId));
+    return json(res, 200, { openThreads: store.state.threads.filter(t => t.projectId === projectId && t.status === 'open'), recentEvents: activity.events.slice(-30), contextNotes: store.state.contexts[projectId] || [], api: { startSession: 'POST /api/agent/session', reportChange: 'POST /api/agent/change', reply: 'POST /api/threads/:id/reply', addContext: 'POST /api/context' } });
   }
   if (route === '/api/agent/activity-summary' && req.method === 'POST') {
     const data = await body(req);

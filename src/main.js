@@ -273,7 +273,8 @@ function renderPanel() {
   $('.panel-tabs [data-panel="threads"]').classList.toggle('selected', state.panel === 'threads');
   $('.panel-tabs [data-panel="context"]').classList.toggle('selected', state.panel === 'context');
   const panel = $('#panel-content');
-  const scrollTop = panel.scrollTop;
+  const scrollTop = state.panel === 'activity' ? panel.querySelector('.activity-list')?.scrollTop || 0 : panel.scrollTop;
+  panel.classList.toggle('activity-layout', state.panel === 'activity');
   const focusedButton = panel.contains(document.activeElement) ? document.activeElement.closest('button') : null;
   const focusedRow = focusedButton?.closest('.event-row');
   const focusKey = focusedButton ? { id: focusedButton.id, eventId: focusedRow?.dataset.eventId, section: focusedRow?.dataset.section, action: focusedButton.dataset.action, thread: focusedButton.dataset.thread } : null;
@@ -281,7 +282,7 @@ function renderPanel() {
     const recent = pendingEvents();
     const visible = visibleEvents(recent);
     const recentIds = new Set(recent.map(event => event.id));
-    panel.innerHTML = `<div class="panel-section-head"><div><h2>Review changes</h2><p>${visible.length} agent or unattributed activities</p></div>${visible.length ? '<button class="secondary-button" id="mark-reviewed">Mark reviewed</button>' : ''}</div><div class="bridge-help">Agent bridge: <code>npm run bridge</code> <button id="copy-bridge">Copy setup</button></div>${visible.length ? visible.map(event => eventCard(event, 'review')).join('') : '<div class="empty-panel">You are caught up.</div>'}<button class="history-toggle" id="history-toggle">${state.showHistory ? 'Hide history' : 'Show history'}</button>${state.showHistory ? visibleEvents(state.events.filter(event => !recentIds.has(event.id)).slice(0, 30)).map(event => eventCard(event, 'history')).join('') : ''}`;
+    panel.innerHTML = `<div class="activity-review-controls"><div class="panel-section-head"><div><h2>Review changes</h2><p>${visible.length} agent or unattributed activities</p></div>${visible.length ? '<button class="secondary-button" id="mark-reviewed">Mark reviewed</button>' : ''}</div><div class="bridge-help">Agent bridge: <code>npm run bridge</code> <button id="copy-bridge">Copy setup</button></div></div><div class="activity-list" tabindex="0" role="region" aria-label="Activity entries">${visible.length ? visible.map(event => eventCard(event, 'review')).join('') : '<div class="empty-panel">You are caught up.</div>'}<button class="history-toggle" id="history-toggle">${state.showHistory ? 'Hide history' : 'Show history'}</button>${state.showHistory ? visibleEvents(state.events.filter(event => !recentIds.has(event.id)).slice(0, 30)).map(event => eventCard(event, 'history')).join('') : ''}</div>`;
   } else if (state.panel === 'threads') {
     const selected = state.threads.find(t => t.id === state.activeThread);
     const threads = currentThreads();
@@ -289,12 +290,13 @@ function renderPanel() {
   } else {
     panel.innerHTML = `<div class="panel-section-head"><div><h2>Shared context</h2><p>Project notes visible to you and agents</p></div></div>${state.contextNotes.slice().reverse().map(note => `<div class="context-card"><span class="context-label">${escapeHtml(note.author)} · ${stamp(note.createdAt)}</span><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.text)}</p></div>`).join('') || '<div class="empty-panel">No context notes yet. Add a decision, constraint, or project goal.</div>'}<div class="context-composer"><input id="context-title" maxlength="160" placeholder="Title, such as a decision or constraint" aria-label="Context note title"><textarea id="context-text" placeholder="What should you and the agents remember?" aria-label="Context note text"></textarea><button id="add-context" class="primary-button">Add context</button></div>`;
   }
-  panel.scrollTop = scrollTop;
+  if (state.panel === 'activity') panel.querySelector('.activity-list').scrollTop = scrollTop;
+  else panel.scrollTop = scrollTop;
   if (focusKey?.id) panel.querySelector(`#${focusKey.id}`)?.focus({ preventScroll: true });
   else if (focusKey?.eventId) [...panel.querySelectorAll('.event-row')].find(el => el.dataset.eventId === focusKey.eventId && el.dataset.section === focusKey.section)?.querySelector(`[data-action="${focusKey.action}"]`)?.focus({ preventScroll: true });
   else if (focusKey?.thread) [...panel.querySelectorAll('[data-thread]')].find(el => el.dataset.thread === focusKey.thread)?.focus({ preventScroll: true });
 }
-function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); $('#panel-content').scrollTop = 0; editor.layout(); }
+function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); const list = $('#panel-content .activity-list'); if (list) list.scrollTop = 0; else $('#panel-content').scrollTop = 0; editor.layout(); }
 function hidePanel() { state.panelOpen = false; $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
 async function refreshSide(renderExplorer = true) {
   const projectId = state.project;
