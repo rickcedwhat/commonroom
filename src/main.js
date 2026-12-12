@@ -437,18 +437,21 @@ async function saveFile() {
   if (state.saving) { await new Promise(resolve => setTimeout(resolve, 100)); return saveFile(); }
   if (!state.file || state.loading || state.conflict) return false;
   const content = editor.getValue(); if (content === state.savedContent) return true;
+  const projectId = state.project, file = state.file, tab = activeTab(), removalVersion = tab?.removalVersion || 0;
   state.saving = true; $('#save-state').textContent = 'Saving…';
   try {
-    const result = await api('/api/file', { method: 'PUT', body: JSON.stringify({ project: state.project, path: state.file, content, baseHash: state.hash }) });
+    const result = await api('/api/file', { method: 'PUT', body: JSON.stringify({ project: projectId, path: file, content, baseHash: state.hash }) });
+    if (projectId !== state.project || file !== state.file || activeTab() !== tab || (tab?.removalVersion || 0) !== removalVersion) return false;
     state.hash = result.hash; state.savedContent = content; $('#save-state').textContent = 'Saved';
-    const tab = activeTab(); if (tab) { tab.hash = result.hash; tab.savedContent = content; tab.conflict = false; }
+    if (tab) { tab.hash = result.hash; tab.savedContent = content; tab.conflict = false; }
     renderTabs();
     await refreshSide();
     if (editor.getValue() !== content) scheduleSave();
     return true;
   } catch (error) {
+    if (projectId !== state.project || file !== state.file || activeTab() !== tab || (tab?.removalVersion || 0) !== removalVersion) return false;
     state.conflict = error.status === 409;
-    const tab = activeTab(); if (tab) tab.conflict = state.conflict;
+    if (tab) tab.conflict = state.conflict;
     $('#save-state').textContent = 'Unsaved';
     renderTabs();
     notice(state.conflict ? 'This file changed on disk while you were editing. Your text is still here. Copy it before reloading the file.' : error.message, 'error');
@@ -601,13 +604,16 @@ async function pollWorkspace() {
     const treeChanged = JSON.stringify(data.tree) !== JSON.stringify(state.tree);
     const branchChanged = data.branch !== state.branch;
     const changedBefore = state.pending.map(event => event.path).join('\0');
+    const previousPaths = new Set();
+    const visit = (nodes, paths) => { for (const item of nodes) item.type === 'directory' ? visit(item.children || [], paths) : paths.add(item.path); };
+    if (treeChanged) visit(state.tree, previousPaths);
     state.tree = data.tree; state.branch = data.branch;
     if (treeChanged) {
       const available = new Set();
-      const visit = nodes => { for (const item of nodes) item.type === 'directory' ? visit(item.children || []) : available.add(item.path); };
-      visit(state.tree);
-      const removed = state.tabs.filter(tab => !available.has(tab.path));
+      visit(state.tree, available);
+      const removed = state.tabs.filter(tab => previousPaths.has(tab.path) && !available.has(tab.path));
       for (const tab of removed) {
+        tab.removalVersion = (tab.removalVersion || 0) + 1;
         if (tab.model?.getValue() !== tab.savedContent) {
           if (!tab.conflict) notice(`${tab.path} was removed on disk. Your unsaved text is still open.`, 'error');
           tab.conflict = true;
@@ -616,7 +622,7 @@ async function pollWorkspace() {
         }
         if (tab.path === state.file) {
           clearTimeout(state.saveTimer); state.openRequestId++;
-          editor.setModel(null); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
+          editor.setModel(null); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false; state.anchor = null; state.activeThread = null;
           state.lineTarget = null; state.reviewDiff = null; state.reviewDiffKey = ''; state.reviewRequestId++;
           renderReviewDecorations();
           notice(`${tab.path} was removed on disk.`, 'info');
@@ -625,7 +631,7 @@ async function pollWorkspace() {
       }
       if (removed.length) { persistTabs(); renderTabs(); updateUrl(); }
     }
-    await refreshSide(false);
+    try { await refreshSide(false); } catch { /* Tree changes still need to reach Explorer when side data is unavailable. */ }
     if (projectId !== state.project) return;
     if (treeChanged || branchChanged || changedBefore !== state.pending.map(event => event.path).join('\0')) renderTree();
     if (!state.file && treeChanged) {
