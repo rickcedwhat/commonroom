@@ -221,7 +221,9 @@ function eventSummary(event) {
   return event.kind;
 }
 function eventCard(event, section) {
-  return `<div class="event-row ${event.actor === 'Unknown' ? 'unattributed' : ''}" data-event-id="${escapeHtml(event.id)}" data-section="${section}"><button class="event-card" data-action="event" data-event-file="${event.changeType === 'directory' ? '' : escapeHtml(event.path || '')}" data-event-directory="${event.changeType === 'directory' ? escapeHtml(event.path) : ''}" data-event-line="${event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong>${event.kind === 'summary' ? `<span class="event-description">${escapeHtml(event.description)}${event.paths?.length > 1 ? ` · ${event.paths.length} files` : ''}</span>` : ''}<small>${event.kind === 'summary' ? 'Agent summary · ' : ''}${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}${event.observedAs ? ' · first observed as Unknown' : ''}</small></span></button>${event.actor === 'Unknown' ? `<button class="unknown-info" data-action="info" title="This change was observed on disk but was not reported through the Commonroom agent bridge. If an agent made it, ask that agent to use the bridge." aria-label="Why is this change Unknown?">ⓘ</button><button class="copy-agent" data-action="copy" data-copy-path="${escapeHtml(event.path)}">Copy instructions for agent</button>` : ''}</div>`;
+  const directory = event.entryType === 'directory' || event.changeType === 'directory';
+  const available = event.changeType !== 'delete';
+  return `<div class="event-row ${event.actor === 'Unknown' ? 'unattributed' : ''}" data-event-id="${escapeHtml(event.id)}" data-section="${section}"><button class="event-card" data-action="event" data-event-file="${available && !directory ? escapeHtml(event.path || '') : ''}" data-event-directory="${available && directory ? escapeHtml(event.path) : ''}" data-event-line="${event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong>${event.kind === 'summary' ? `<span class="event-description">${escapeHtml(event.description)}${event.paths?.length > 1 ? ` · ${event.paths.length} files` : ''}</span>` : ''}<small>${event.kind === 'summary' ? 'Agent summary · ' : ''}${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}${event.observedAs ? ' · first observed as Unknown' : ''}</small></span></button>${event.actor === 'Unknown' ? `<button class="unknown-info" data-action="info" title="This change was observed on disk but was not reported through the Commonroom agent bridge. If an agent made it, ask that agent to use the bridge." aria-label="Why is this change Unknown?">ⓘ</button><button class="copy-agent" data-action="copy" data-copy-path="${escapeHtml(event.path)}">Copy instructions for agent</button>` : ''}</div>`;
 }
 function visibleEvents(events) {
   const byId = new Map();
@@ -514,6 +516,7 @@ $('#panel-close').onclick = hidePanel;
 $('#panel-open').onclick = () => showPanel(state.panel);
 $('#questions-shortcut').onclick = () => { state.activeThread = null; state.anchor = null; state.threadsScope = 'all'; showPanel('threads'); };
 $('#project-select').onchange = async e => {
+  $('#explorer-cancel').click(); closeExplorerMenu();
   clearTimeout(state.saveTimer);
   if (state.file && editor.getValue() !== state.savedContent) await saveFile();
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
@@ -524,6 +527,7 @@ $('#project-select').onchange = async e => {
   state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; storageSet('commonroom-project', state.project); await loadProject();
 };
 let explorerAction = null;
+let explorerMutationBusy = false;
 function closeExplorerMenu() { $('#explorer-menu').classList.add('hidden'); }
 function showExplorerMenu(x, y, path = '', type = 'root') {
   const menu = $('#explorer-menu');
@@ -536,40 +540,55 @@ function showExplorerMenu(x, y, path = '', type = 'root') {
 function pathWithin(path, parent) { return path === parent || path.startsWith(`${parent}/`); }
 function affectedDirty(path) { return state.tabs.some(tab => pathWithin(tab.path, path) && tab.model && tab.model.getValue() !== tab.savedContent); }
 async function explorerMutation(action, path, newPath = '') {
+  if (explorerMutationBusy) return;
+  const projectId = state.project;
   if ((action === 'delete' || action === 'rename') && (affectedDirty(path) || state.saving)) { notice('Save or close unsaved tabs in this path first.', 'error'); return; }
   if (action === 'delete' && !confirm(`Move ${path} to Commonroom Trash? You can undo this action.`)) return;
+  explorerMutationBusy = true;
+  const protectEditor = action === 'delete' || action === 'rename';
+  if (protectEditor) editor.updateOptions({ readOnly: true });
   try {
-    const result = await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: state.project, action, path, newPath }) });
+    const result = await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, action, path, newPath }) });
+    if (projectId !== state.project) return;
     if (action === 'rename') {
       const moved = value => pathWithin(value, path) ? `${newPath}${value.slice(path.length)}` : value;
       const nextActive = state.file && pathWithin(state.file, path) ? moved(state.file) : '';
       if (nextActive) { const tab = activeTab(); if (tab) { tab.viewState = editor.saveViewState(); tab.position = editor.getPosition(); } clearTimeout(state.saveTimer); editor.setModel(null); state.file = nextActive; state.hash = ''; state.savedContent = ''; state.anchor = null; state.activeThread = null; state.openRequestId++; }
+      if (state.tabs.some(tab => pathWithin(tab.path, path) && tab.loadPromise)) state.openRequestId++;
       for (const tab of state.tabs) if (pathWithin(tab.path, path)) { tab.model?.dispose(); tab.model = null; tab.loadPromise = null; tab.path = moved(tab.path); }
       persistTabs(); renderTabs(); updateUrl();
-      await pollWorkspace();
+      await pollAfterMutation();
+      if (projectId !== state.project) return;
       if (nextActive) await openFile(nextActive);
       else renderTree();
+      if (projectId !== state.project) return;
       notice(`Renamed to ${newPath}.`);
     } else if (action === 'delete') {
-      await pollWorkspace();
+      await pollAfterMutation();
+      if (projectId !== state.project) return;
       for (const tab of state.tabs.filter(tab => pathWithin(tab.path, path))) await closeTab(tab.path);
+      if (projectId !== state.project) return;
       notice(`Moved ${path} to Commonroom Trash.`, 'info', { label: 'Undo', run: async () => {
-        try { await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: state.project, action: 'restore', trashId: result.trashId }) }); await pollWorkspace(); notice(`Restored ${path}.`); }
-        catch (error) { notice(error.message, 'error'); }
+        try { await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, action: 'restore', trashId: result.trashId }) }); if (projectId !== state.project) return; await pollAfterMutation(); if (projectId === state.project) notice(`Restored ${path}.`); }
+        catch (error) { if (projectId === state.project) notice(error.message, 'error'); }
       } });
     } else {
       const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
       if (parent) rememberFolder(parent, true);
-      await pollWorkspace();
+      await pollAfterMutation();
+      if (projectId !== state.project) return;
       if (action === 'create-file') await openFile(path);
+      if (projectId !== state.project) return;
       notice(`Created ${path}.`);
     }
-  } catch (error) { notice(error.message, 'error'); }
+  } catch (error) { if (projectId === state.project) notice(error.message, 'error'); }
+  finally { if (protectEditor) editor.updateOptions({ readOnly: false }); explorerMutationBusy = false; }
 }
 function startExplorerAction(action, path = '', type = 'root') {
+  if (explorerMutationBusy) return;
   closeExplorerMenu();
   if (action === 'delete') { explorerMutation(action, path); return; }
-  explorerAction = { action, path, type };
+  explorerAction = { action, path, type, projectId: state.project };
   const form = $('#explorer-form'), name = $('#explorer-name');
   $('#explorer-form-label').textContent = `${action === 'rename' ? 'Rename' : action === 'create-file' ? 'New file in' : 'New folder in'} ${action === 'rename' ? path : type === 'file' ? (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '') || 'project root' : path || 'project root'}`;
   form.querySelector('button[type="submit"]').textContent = action === 'rename' ? 'Rename' : 'Create';
@@ -583,7 +602,8 @@ $('#explorer-form').addEventListener('submit', async event => {
   if (!explorerAction) return;
   const name = $('#explorer-name').value.trim();
   if (!name || name === '.' || name === '..' || /[\\/\0]/.test(name)) { notice('Use a single valid file or folder name.', 'error'); return; }
-  const { action, path, type } = explorerAction;
+  const { action, path, type, projectId } = explorerAction;
+  if (projectId !== state.project) { $('#explorer-cancel').click(); return; }
   const parent = action === 'rename' || type === 'file' ? path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '' : path;
   const destination = parent ? `${parent}/${name}` : name;
   explorerAction = null; $('#explorer-form').classList.add('hidden');
@@ -667,9 +687,16 @@ async function loadProject() {
 }
 window.addEventListener('beforeunload', () => { const tab = activeTab(); if (tab) { tab.position = editor.getPosition(); persistTabs(); } });
 let workspacePollActive = false;
+let workspacePollDone = Promise.resolve();
+async function pollAfterMutation() {
+  if (workspacePollActive) await workspacePollDone;
+  await pollWorkspace();
+}
 async function pollWorkspace() {
-  if (workspacePollActive) return;
+  if (workspacePollActive) return workspacePollDone;
   workspacePollActive = true;
+  let finishPoll;
+  workspacePollDone = new Promise(resolve => { finishPoll = resolve; });
   try {
     const projectId = state.project;
     const data = await api(`/api/tree?project=${encodeURIComponent(projectId)}`);
@@ -724,7 +751,7 @@ async function pollWorkspace() {
     state.hash = file.hash; state.savedContent = file.content; state.conflict = false;
     tab.hash = file.hash; tab.savedContent = file.content; tab.conflict = false;
     $('#save-state').textContent = 'Updated on disk'; renderTabs(); await refreshSide();
-  } catch {} finally { workspacePollActive = false; }
+  } catch {} finally { workspacePollActive = false; finishPoll(); }
 }
 async function init() {
   try {

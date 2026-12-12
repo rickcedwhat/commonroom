@@ -70,9 +70,25 @@ async function projectPath(project, relative, existing = true) {
   if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) fail(400, 'Unsupported path');
   return { full, stat };
 }
-async function ensureAvailable(full) {
-  try { await fs.lstat(full); fail(409, 'Name already exists'); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
+async function moveNoReplace(source, destination, isDirectory) {
+  try {
+    if (isDirectory) {
+      await fs.mkdir(destination);
+      try { await fs.rename(source, destination); }
+      catch (error) { await fs.rmdir(destination).catch(() => {}); throw error; }
+    } else {
+      await fs.link(source, destination);
+      try { await fs.unlink(source); }
+      catch (error) { await fs.unlink(destination).catch(() => {}); throw error; }
+    }
+  } catch (error) { if (error.code === 'EEXIST' || error.code === 'ENOTEMPTY') fail(409, 'Name already exists'); throw error; }
+}
+function pathMetadata(state, projectId, relative) {
+  const selected = key => key === relative || key.startsWith(`${relative}/`);
+  const snapshots = Object.fromEntries(Object.entries(state.snapshots).filter(([key]) => key.startsWith(`${projectId}:`) && selected(key.slice(projectId.length + 1))));
+  const seenPaths = Object.fromEntries(Object.entries(state.seenPaths?.[projectId] || {}).filter(([key]) => selected(key)));
+  const reviewBases = Object.fromEntries(Object.entries(state.reviewBases?.[projectId] || {}).filter(([key]) => selected(key)));
+  return { snapshots, seenPaths, reviewBases };
 }
 function moveStoredPaths(state, projectId, from, to) {
   const move = value => value === from ? to : value?.startsWith(`${from}/`) ? `${to}${value.slice(from.length)}` : value;
@@ -182,12 +198,12 @@ async function api(req, res, url) {
       const { full, stat } = await projectPath(project, data.path);
       const next = await projectPath(project, data.newPath, false);
       if (data.newPath.endsWith('.lock') || data.newPath === data.path || (stat.isDirectory() && data.newPath.startsWith(`${data.path}/`))) fail(400, 'Invalid destination');
-      await ensureAvailable(next);
-      await fs.rename(full, next);
-      await store.update(state => {
+      await moveNoReplace(full, next, stat.isDirectory());
+      try { await store.updateAtomic(state => {
         moveStoredPaths(state, project.id, data.path, data.newPath);
-        recordEdit(state.events, { projectId: project.id, path: data.newPath, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: data.path, afterHash: data.newPath, changeType: 'rename' });
-      });
+        recordEdit(state.events, { projectId: project.id, path: data.newPath, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: data.path, afterHash: data.newPath, changeType: 'rename', entryType: stat.isDirectory() ? 'directory' : 'file' });
+      }); }
+      catch (error) { await moveNoReplace(next, full, stat.isDirectory()).catch(() => {}); throw error; }
       return json(res, 200, { path: data.newPath, previousPath: data.path, type: stat.isDirectory() ? 'directory' : 'file' });
     }
     if (data.action === 'delete') {
@@ -197,14 +213,16 @@ async function api(req, res, url) {
       if (!(await fs.lstat(trash)).isDirectory()) fail(400, 'Invalid Trash folder');
       const id = randomUUID(), destination = path.join(trash, id);
       await fs.rename(full, destination);
-      try { await fs.writeFile(`${destination}.json`, JSON.stringify({ path: data.path, type: stat.isDirectory() ? 'directory' : 'file' }), { flag: 'wx', mode: 0o600 }); }
+      const metadata = pathMetadata(store.state, project.id, data.path);
+      try { await fs.writeFile(`${destination}.json`, JSON.stringify({ path: data.path, type: stat.isDirectory() ? 'directory' : 'file', metadata }), { flag: 'wx', mode: 0o600 }); }
       catch (error) { await fs.rename(destination, full); throw error; }
-      await store.update(state => {
+      try { await store.updateAtomic(state => {
         const prefix = `${project.id}:${data.path}`;
         for (const key of Object.keys(state.snapshots)) if (key === prefix || key.startsWith(`${prefix}/`)) delete state.snapshots[key];
         for (const collection of [state.seenPaths?.[project.id], state.reviewBases?.[project.id]]) if (collection) for (const key of Object.keys(collection)) if (key === data.path || key.startsWith(`${data.path}/`)) delete collection[key];
         recordEdit(state.events, { projectId: project.id, path: data.path, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: stat.isDirectory() ? 'directory' : 'file', afterHash: null, changeType: 'delete' });
-      });
+      }); }
+      catch (error) { await fs.rename(destination, full); await fs.unlink(`${destination}.json`); throw error; }
       return json(res, 200, { path: data.path, type: stat.isDirectory() ? 'directory' : 'file', trashId: id });
     }
     if (data.action === 'restore') {
@@ -215,9 +233,16 @@ async function api(req, res, url) {
       if ((await fs.lstat(source).catch(() => fail(404, 'Trash item not found'))).isSymbolicLink()) fail(400, 'Invalid Trash item');
       const manifest = JSON.parse(await fs.readFile(`${source}.json`, 'utf8').catch(() => fail(404, 'Trash item not found')));
       const target = await projectPath(project, manifest.path, false);
-      await ensureAvailable(target);
-      await fs.rename(source, target);
-      await fs.unlink(`${source}.json`);
+      const isDirectory = manifest.type === 'directory';
+      await moveNoReplace(source, target, isDirectory);
+      try { await store.updateAtomic(state => {
+        Object.assign(state.snapshots, manifest.metadata?.snapshots || {});
+        Object.assign(((state.seenPaths ||= {})[project.id] ||= {}), manifest.metadata?.seenPaths || {});
+        Object.assign(((state.reviewBases ||= {})[project.id] ||= {}), manifest.metadata?.reviewBases || {});
+        recordEdit(state.events, { projectId: project.id, path: manifest.path, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: null, afterHash: isDirectory ? 'directory' : 'file', changeType: 'restore', entryType: manifest.type });
+      }); }
+      catch (error) { await moveNoReplace(target, source, isDirectory).catch(() => {}); throw error; }
+      await fs.unlink(`${source}.json`).catch(() => {});
       return json(res, 200, { path: manifest.path, type: manifest.type });
     }
     fail(400, 'Unknown file action');
