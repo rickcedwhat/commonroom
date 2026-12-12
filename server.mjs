@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -9,6 +10,7 @@ import os from 'node:os';
 import { digest, changedLines, recordEdit, pendingReviewEvents } from './lib/core.mjs';
 import { StateStore } from './lib/state.mjs';
 import { lineDiff } from './lib/line-diff.mjs';
+import { readLimitedBytes } from './lib/media.mjs';
 
 const execFileAsync = promisify(execFile);
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -18,6 +20,17 @@ const port = Number(process.env.PORT || 4011);
 const host = '127.0.0.1';
 const dashboardConfig = process.env.LOCAL_DEV_DASHBOARD_CONFIG || path.join(os.homedir(), 'Documents/Projects/local-dev-dashboard/projects.json');
 const ignored = new Set(['.git', 'node_modules', 'dist', '.next', '.commonroom', '.commonroom-trash', 'coverage']);
+const imageTypes = new Map([['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.gif', 'image/gif'], ['.webp', 'image/webp'], ['.avif', 'image/avif']]);
+const imageType = relative => imageTypes.get(path.extname(relative || '').toLowerCase());
+const maxImageBytes = 20_000_000;
+function matchesImageType(bytes, mime) {
+  if (mime === 'image/png') return bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  if (mime === 'image/jpeg') return bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+  if (mime === 'image/gif') return ['GIF87a', 'GIF89a'].includes(bytes.toString('ascii', 0, 6));
+  if (mime === 'image/webp') return bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+  if (mime === 'image/avif') return bytes.toString('ascii', 4, 8) === 'ftyp' && ['avif', 'avis'].includes(bytes.toString('ascii', 8, 12));
+  return false;
+}
 const projectLocks = new Map();
 function withProjectLock(id, operation) {
   const previous = projectLocks.get(id) || Promise.resolve();
@@ -53,12 +66,34 @@ async function projectFor(id) {
 }
 async function safeFile(project, relative) {
   if (!relative || path.isAbsolute(relative) || relative.split(/[\\/]/).some(part => !part || part === '..' || ignored.has(part))) fail(400, 'Invalid file path');
+  if (imageType(relative)) fail(415, 'Open images in the preview pane');
   const base = await fs.realpath(project.directory);
   const full = await fs.realpath(path.resolve(base, relative)).catch(() => fail(404, 'File not found'));
   if (!full.startsWith(`${base}${path.sep}`)) fail(403, 'File is outside the project');
   const stat = await fs.stat(full);
   if (!stat.isFile() || stat.size > 1_000_000) fail(413, 'Only text files up to 1 MB are supported');
   return full;
+}
+async function safeImage(project, relative, includeBytes = false) {
+  const mime = imageType(relative);
+  if (!mime) fail(415, 'Preview is available for PNG, JPEG, GIF, WebP, and AVIF images');
+  const { full } = await projectPath(project, relative);
+  const handle = await fs.open(full, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) fail(415, 'Only image files can be previewed');
+    if (stat.size > maxImageBytes) fail(413, 'Image is too large to preview (20 MB limit)');
+    const bytes = Buffer.alloc(16);
+    await handle.read(bytes, 0, bytes.length, 0);
+    if (!matchesImageType(bytes, mime)) fail(415, 'File content does not match its image format');
+    let content = null;
+    if (includeBytes) {
+      const result = await readLimitedBytes(handle, maxImageBytes);
+      if (result.exceeded) fail(413, 'Image is too large to preview (20 MB limit)');
+      content = result.bytes;
+    }
+    return { mime, size: content?.length ?? stat.size, modifiedAt: stat.mtimeMs, bytes: content };
+  } finally { await handle.close(); }
 }
 function validPath(relative) {
   if (typeof relative !== 'string' || !relative || path.isAbsolute(relative) || relative.includes('\\')
@@ -161,6 +196,7 @@ async function scanProject(project, nodes) {
   });
   const observations = [];
   for (const relative of files) {
+    if (imageType(relative)) continue;
     try {
       const content = await readText(await safeFile(project, relative));
       const previous = store.state.snapshots[store.key(project.id, relative)];
@@ -178,6 +214,14 @@ async function api(req, res, url) {
   const route = url.pathname;
   if (route === '/api/projects' && req.method === 'GET') return json(res, 200, { projects: await projects() });
   const projectId = url.searchParams.get('project') || (req.method === 'GET' ? '' : undefined);
+  if ((route === '/api/media/info' || route === '/api/media') && req.method === 'GET') {
+    const project = await projectFor(projectId);
+    const image = await safeImage(project, url.searchParams.get('path'), route === '/api/media');
+    if (route === '/api/media/info') return json(res, 200, { mime: image.mime, size: image.size, modifiedAt: image.modifiedAt });
+    const bytes = image.bytes;
+    res.writeHead(200, { 'Content-Type': image.mime, 'Content-Length': bytes.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Content-Disposition': 'inline' });
+    return res.end(bytes);
+  }
   if (route === '/api/tree' && req.method === 'GET') {
     const project = await projectFor(projectId);
     return withProjectLock(project.id, async () => {

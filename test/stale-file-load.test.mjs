@@ -25,6 +25,8 @@ for (const outcome of ['success', 'error']) {
       clearNotice: () => {},
       api: () => delayedResponse,
       fileQuery: file => `project=test&path=${file}`,
+      isImageFile: () => false,
+      isUnsupportedMedia: () => false,
       monaco: { editor: { createModel: () => { createdModels++; return {}; } }, Uri: { parse: value => value } },
       fileLanguage: () => 'typescript',
       notice: () => { notices++; },
