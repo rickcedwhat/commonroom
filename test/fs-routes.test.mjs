@@ -5,9 +5,29 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const execFileAsync = promisify(execFile);
+
+test('directory move refuses an externally created empty destination', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'commonroom-directory-race-'));
+  try {
+    const source = path.join(temp, 'source');
+    const destination = path.join(temp, 'destination');
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, 'owner.txt'), 'source');
+    await fs.mkdir(destination);
+    const original = await fs.stat(destination);
+    await assert.rejects(execFileAsync('python3', [path.join(root, 'bin/rename-no-replace.py'), source, destination]), { code: 17 });
+    assert.equal((await fs.stat(destination)).ino, original.ino);
+    assert.equal(await fs.readFile(path.join(source, 'owner.txt'), 'utf8'), 'source');
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
 
 test('Explorer file actions validate paths, avoid collisions, and restore deleted items', async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'commonroom-fs-'));
@@ -41,9 +61,16 @@ test('Explorer file actions validate paths, avoid collisions, and restore delete
     assert.deepEqual(beforeUndo.hunks[0].removed, ['before']);
     const deletedBaseline = await request('delete', 'baseline.txt');
     assert.equal(deletedBaseline.status, 200);
-    assert.equal((await request('restore', '', { trashId: deletedBaseline.data.trashId })).status, 200);
+    const [restoredBaseline, overlappingScan] = await Promise.all([
+      request('restore', '', { trashId: deletedBaseline.data.trashId }),
+      fetch(`${base}/api/tree?project=fs-test`),
+    ]);
+    assert.equal(restoredBaseline.status, 200);
+    assert.equal(overlappingScan.status, 200);
     const afterUndo = await (await fetch(`${base}/api/review/diff?project=fs-test&path=baseline.txt`)).json();
     assert.deepEqual(afterUndo.hunks, beforeUndo.hunks);
+    const events = (await (await fetch(`${base}/api/events?project=fs-test`)).json()).events;
+    assert.ok(!events.some(event => event.path === 'baseline.txt' && event.actor === 'Unknown' && event.changeType === 'create'));
     assert.equal((await request('create-directory', 'src')).status, 201);
     assert.equal((await request('create-file', 'src/a.ts')).status, 201);
     assert.equal((await request('create-file', 'src/a.ts')).status, 409);
@@ -71,8 +98,20 @@ test('Explorer file actions validate paths, avoid collisions, and restore delete
     assert.equal((await fs.readFile(path.join(project, 'src/b.ts'), 'utf8')), '');
     assert.equal((await request('rename', 'src', { newPath: 'code' })).status, 200);
     assert.equal((await fs.readFile(path.join(project, 'code/b.ts'), 'utf8')), '');
+    await fs.mkdir(path.join(project, 'race-a'));
+    await fs.mkdir(path.join(project, 'race-b'));
+    await fs.writeFile(path.join(project, 'race-a', 'owner.txt'), 'a');
+    await fs.writeFile(path.join(project, 'race-b', 'owner.txt'), 'b');
+    const races = await Promise.all([
+      request('rename', 'race-a', { newPath: 'winner' }),
+      request('rename', 'race-b', { newPath: 'winner' }),
+    ]);
+    assert.deepEqual(races.map(result => result.status).sort(), [200, 409]);
+    const winner = await fs.readFile(path.join(project, 'winner', 'owner.txt'), 'utf8');
+    assert.ok(winner === 'a' || winner === 'b');
+    assert.equal(await fs.readFile(path.join(project, winner === 'a' ? 'race-b' : 'race-a', 'owner.txt'), 'utf8'), winner === 'a' ? 'b' : 'a');
     const nodes = (await (await fetch(`${base}/api/tree?project=fs-test`)).json()).tree;
-    assert.deepEqual(nodes.map(item => item.name), ['code', 'baseline.txt']);
+    assert.deepEqual(nodes.map(item => item.name), ['code', winner === 'a' ? 'race-b' : 'race-a', 'winner', 'baseline.txt']);
   } finally {
     child.kill();
     await fs.rm(temp, { recursive: true, force: true });

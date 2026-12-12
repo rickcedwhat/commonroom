@@ -18,6 +18,15 @@ const port = Number(process.env.PORT || 4011);
 const host = '127.0.0.1';
 const dashboardConfig = process.env.LOCAL_DEV_DASHBOARD_CONFIG || path.join(os.homedir(), 'Documents/Projects/local-dev-dashboard/projects.json');
 const ignored = new Set(['.git', 'node_modules', 'dist', '.next', '.commonroom', '.commonroom-trash', 'coverage']);
+const projectLocks = new Map();
+function withProjectLock(id, operation) {
+  const previous = projectLocks.get(id) || Promise.resolve();
+  const current = previous.then(operation);
+  const settled = current.then(() => {}, () => {});
+  projectLocks.set(id, settled);
+  settled.then(() => { if (projectLocks.get(id) === settled) projectLocks.delete(id); });
+  return current;
+}
 
 function fail(status, message) { const error = new Error(message); error.status = status; throw error; }
 function json(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); }
@@ -73,9 +82,8 @@ async function projectPath(project, relative, existing = true) {
 async function moveNoReplace(source, destination, isDirectory) {
   try {
     if (isDirectory) {
-      await fs.mkdir(destination);
-      try { await fs.rename(source, destination); }
-      catch (error) { await fs.rmdir(destination).catch(() => {}); throw error; }
+      try { await execFileAsync('python3', [path.join(root, 'bin/rename-no-replace.py'), source, destination], { timeout: 10000 }); }
+      catch (error) { if (error.code === 17) fail(409, 'Name already exists'); throw error; }
     } else {
       await fs.link(source, destination);
       try { await fs.unlink(source); }
@@ -172,13 +180,16 @@ async function api(req, res, url) {
   const projectId = url.searchParams.get('project') || (req.method === 'GET' ? '' : undefined);
   if (route === '/api/tree' && req.method === 'GET') {
     const project = await projectFor(projectId);
+    return withProjectLock(project.id, async () => {
     const nodes = await tree(project.directory);
     await scanProject(project, nodes);
     return json(res, 200, { tree: nodes, branch: await gitBranch(project.directory) });
+    });
   }
   if (route === '/api/fs' && req.method === 'POST') {
     const data = await body(req);
     const project = await projectFor(data.project);
+    return withProjectLock(project.id, async () => {
     if (data.action === 'create-file' || data.action === 'create-directory') {
       const full = await projectPath(project, data.path, false);
       if (data.path.endsWith('.lock')) fail(400, 'Lock files are hidden from Explorer');
@@ -246,14 +257,17 @@ async function api(req, res, url) {
       return json(res, 200, { path: manifest.path, type: manifest.type });
     }
     fail(400, 'Unknown file action');
+    });
   }
   if (route === '/api/file' && req.method === 'GET') {
     const project = await projectFor(projectId);
+    return withProjectLock(project.id, async () => {
     const relative = url.searchParams.get('path');
     if (!store.state.snapshots[store.key(project.id, relative)]) await scanProject(project, await tree(project.directory));
     const content = await readText(await safeFile(project, relative));
     const hash = await store.observe(project.id, relative, content);
     return json(res, 200, { path: relative, content, hash });
+    });
   }
   if (route === '/api/file' && req.method === 'PUT') {
     const data = await body(req);

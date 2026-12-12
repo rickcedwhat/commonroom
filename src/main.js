@@ -413,12 +413,12 @@ async function openFile(file, line = null) {
   try {
     if (!tab.model) {
       const data = await (tab.loadPromise ||= api(`/api/file?${fileQuery(file)}`));
-      if (projectId !== state.project || !state.tabs.includes(tab)) return;
+      if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
       if (!tab.model) tab.model = monaco.editor.createModel(data.content, fileLanguage(file), monaco.Uri.parse(`commonroom:///${state.project}/${file}`));
       tab.hash = data.hash; tab.savedContent = data.content; tab.conflict = false;
       tab.loadPromise = null;
     }
-    if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab)) return;
+    if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
     state.loading = true;
     state.file = file; state.lineTarget = line; state.activeThread = null;
     state.hash = tab.hash; state.savedContent = tab.savedContent; state.conflict = tab.conflict; hoverLine = 0;
@@ -431,10 +431,11 @@ async function openFile(file, line = null) {
     if (line) editor.revealLineInCenter(line), editor.setPosition({ lineNumber: line, column: 1 });
     persistTabs(); updateUrl(); renderTabs(); renderTree(); renderPanel(); renderDecorations(); refreshReviewDiff(); editor.focus();
   } catch (error) {
-    if (projectId === state.project && state.tabs.includes(tab) && !tab.model) { state.tabs.splice(state.tabs.indexOf(tab), 1); renderTabs(); persistTabs(); }
+    if (requestId !== state.openRequestId || projectId !== state.project || tab.path !== file) return;
+    if (state.tabs.includes(tab) && !tab.model) { state.tabs.splice(state.tabs.indexOf(tab), 1); renderTabs(); persistTabs(); }
     notice(error.message, 'error');
   }
-  finally { state.loading = false; }
+  finally { if (requestId === state.openRequestId) state.loading = false; }
 }
 async function saveFile() {
   if (state.saving) { await new Promise(resolve => setTimeout(resolve, 100)); return saveFile(); }
@@ -491,13 +492,15 @@ editor.onMouseDown(e => {
     else openComposer(e.target.position?.lineNumber);
   }
 });
-async function closeTab(file) {
+async function closeTab(file, expectedProject = state.project) {
+  if (expectedProject !== state.project) return;
   const tab = state.tabs.find(item => item.path === file);
   if (!tab) return;
   if (file === state.file) {
     clearTimeout(state.saveTimer);
     if (editor.getValue() !== state.savedContent) await saveFile();
   }
+  if (expectedProject !== state.project) return;
   const index = state.tabs.indexOf(tab);
   if (index < 0) return;
   if (tab.model && tab.model.getValue() !== tab.savedContent && !confirm(`Discard unsaved changes in ${file}?`)) return;
@@ -510,6 +513,7 @@ async function closeTab(file) {
     if (next) await openFile(next.path);
     else { $('#editor').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; state.reviewDiff = null; state.reviewDiffKey = ''; renderReviewDecorations(); renderTree(); renderPanel(); updateUrl(); }
   }
+  if (expectedProject !== state.project) return;
   persistTabs(); renderTabs();
 }
 $('#panel-close').onclick = hidePanel;
@@ -566,7 +570,10 @@ async function explorerMutation(action, path, newPath = '') {
     } else if (action === 'delete') {
       await pollAfterMutation();
       if (projectId !== state.project) return;
-      for (const tab of state.tabs.filter(tab => pathWithin(tab.path, path))) await closeTab(tab.path);
+      for (const tab of state.tabs.filter(tab => pathWithin(tab.path, path))) {
+        if (projectId !== state.project) return;
+        await closeTab(tab.path, projectId);
+      }
       if (projectId !== state.project) return;
       notice(`Moved ${path} to Commonroom Trash.`, 'info', { label: 'Undo', run: async () => {
         try { await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, action: 'restore', trashId: result.trashId }) }); if (projectId !== state.project) return; await pollAfterMutation(); if (projectId === state.project) notice(`Restored ${path}.`); }
