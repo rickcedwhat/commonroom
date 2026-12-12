@@ -186,19 +186,18 @@ async function projectActivity(project) {
   const events = store.state.events.filter(event => event.projectId === project.id);
   const summaries = store.state.summaries.filter(summary => summary.projectId === project.id);
   const checkpoint = store.state.checkpoints[project.id] || null;
-  const directoryPaths = new Set(events.filter(event => event.changeType === 'directory' || event.entryType === 'directory' || event.beforeHash === 'directory' || event.afterHash === 'directory').map(event => event.path));
-  const queryPath = relative => directoryPaths.has(relative) ? `${relative}/` : relative;
+  const queryPath = event => event.changeType === 'directory' || event.entryType === 'directory' || event.beforeHash === 'directory' || event.afterHash === 'directory' ? `${event.path}/` : event.path;
   const excludedQueries = await ignoredPaths(project.directory, [
-    ...events.map(event => event.path).filter(Boolean),
-    ...summaries.flatMap(summary => summary.paths || (summary.path ? [summary.path] : [])),
-  ].map(queryPath));
-  const excluded = { has: relative => excludedQueries.has(queryPath(relative)) };
-  const visibleEvents = events.filter(event => !event.path || !excluded.has(event.path));
+    ...events.filter(event => event.path).map(queryPath),
+  ]);
+  const visibleEvents = events.filter(event => !event.path || !excludedQueries.has(queryPath(event)));
   const visibleIds = new Set(visibleEvents.map(event => event.id));
   const visibleSummaries = summaries.map(summary => {
-    const paths = (summary.paths || (summary.path ? [summary.path] : [])).filter(relative => !excluded.has(relative));
     const eventIds = summary.eventIds?.filter(id => visibleIds.has(id)) || [];
-    const firstEvent = visibleEvents.find(event => eventIds.includes(event.id));
+    const includedEvents = visibleEvents.filter(event => eventIds.includes(event.id));
+    const includedPaths = new Set(includedEvents.map(event => event.path));
+    const paths = (summary.paths || (summary.path ? [summary.path] : [])).filter(relative => includedPaths.has(relative));
+    const firstEvent = includedEvents[0];
     return { ...summary, paths, path: firstEvent?.path || paths[0], startLine: firstEvent?.startLine, eventIds };
   }).filter(summary => summary.eventIds.length);
   return { events: visibleEvents, summaries: visibleSummaries, checkpoint };
