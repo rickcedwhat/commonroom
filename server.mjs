@@ -186,7 +186,7 @@ async function projectActivity(project) {
   const events = store.state.events.filter(event => event.projectId === project.id);
   const summaries = store.state.summaries.filter(summary => summary.projectId === project.id);
   const checkpoint = store.state.checkpoints[project.id] || null;
-  const directoryPaths = new Set(events.filter(event => event.changeType === 'directory' || event.entryType === 'directory').map(event => event.path));
+  const directoryPaths = new Set(events.filter(event => event.changeType === 'directory' || event.entryType === 'directory' || event.beforeHash === 'directory' || event.afterHash === 'directory').map(event => event.path));
   const queryPath = relative => directoryPaths.has(relative) ? `${relative}/` : relative;
   const excludedQueries = await ignoredPaths(project.directory, [
     ...events.map(event => event.path).filter(Boolean),
