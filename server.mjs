@@ -1,3 +1,4 @@
+import { makeAnchor } from './lib/anchors.mjs';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
@@ -242,6 +243,16 @@ async function gitBranch(directory) {
   catch { return ''; }
 }
 
+async function checkedAnchor(project, data) {
+  const content = await readText(await safeFile(project, data.path));
+  const revision = digest(content);
+  if (data.anchor?.revision != null && data.anchor.revision !== revision) fail(409, 'File changed. Select the target again.');
+  const anchor = makeAnchor(data.anchor, content, revision);
+  if (!anchor) fail(400, 'Choose a valid line, range or unique declaration');
+  await store.observe(project.id, data.path, content);
+  return anchor;
+}
+
 async function api(req, res, url) {
   const route = url.pathname;
   if (route === '/api/projects' && req.method === 'GET') return json(res, 200, { projects: await projects() });
@@ -348,14 +359,16 @@ async function api(req, res, url) {
   if (route === '/api/file' && req.method === 'PUT') {
     const data = await body(req);
     const project = await projectFor(data.project);
-    const full = await safeFile(project, data.path);
-    if (typeof data.content !== 'string' || typeof data.baseHash !== 'string') fail(400, 'Content and baseHash required');
-    const before = await readText(full);
-    if (digest(before) !== data.baseHash) return json(res, 409, { error: 'File changed on disk. Reload before saving.', currentHash: digest(before) });
-    if (before === data.content) return json(res, 200, { hash: data.baseHash, changed: false });
-    await fs.writeFile(full, data.content);
-    const hash = await store.userEdit(project.id, data.path, before, data.content, changedLines(before, data.content));
-    return json(res, 200, { hash, changed: true });
+    return withProjectLock(project.id, async () => {
+      const full = await safeFile(project, data.path);
+      if (typeof data.content !== 'string' || typeof data.baseHash !== 'string') fail(400, 'Content and baseHash required');
+      const before = await readText(full);
+      if (digest(before) !== data.baseHash) return json(res, 409, { error: 'File changed on disk. Reload before saving.', currentHash: digest(before) });
+      if (before === data.content) return json(res, 200, { hash: data.baseHash, changed: false });
+      await fs.writeFile(full, data.content);
+      const hash = await store.userEdit(project.id, data.path, before, data.content, changedLines(before, data.content));
+      return json(res, 200, { hash, changed: true });
+    });
   }
   if (route === '/api/events' && req.method === 'GET') {
     const activity = await projectActivity(await projectFor(projectId));
@@ -438,27 +451,45 @@ async function api(req, res, url) {
   }
   if (route === '/api/threads' && req.method === 'POST') {
     const data = await body(req); const project = await projectFor(data.project);
-    if (!data.path || !data.text?.trim() || data.text.length > 10_000 || !['line', 'range', 'symbol'].includes(data.anchor?.kind)
-      || !Number.isInteger(data.anchor.line) || data.anchor.line < 1) fail(400, 'A file, comment, and valid anchor are required');
-    const content = await readText(await safeFile(project, data.path));
-    if (data.anchor.line > content.split('\n').length) fail(400, 'Anchor line is outside the file');
-    const thread = { id: randomUUID(), projectId: data.project, path: data.path, anchor: data.anchor, status: 'open', createdAt: new Date().toISOString(), messages: [{ id: randomUUID(), author: 'Cedrick', text: data.text.trim(), createdAt: new Date().toISOString() }] };
-    await store.update(state => { state.threads.push(thread); state.events.push({ id: randomUUID(), kind: 'thread', projectId: data.project, path: data.path, actor: 'Cedrick', threadId: thread.id, createdAt: thread.createdAt }); });
-    return json(res, 201, { thread });
+    if (!data.path || !data.text?.trim() || data.text.length > 10_000) fail(400, 'A file and comment are required');
+    return withProjectLock(project.id, async () => {
+      const anchor = await checkedAnchor(project, data);
+      const thread = { id: randomUUID(), projectId: data.project, path: data.path, anchor, status: 'open', createdAt: new Date().toISOString(), messages: [{ id: randomUUID(), author: 'Cedrick', text: data.text.trim(), createdAt: new Date().toISOString() }] };
+      await store.update(state => { state.threads.push(thread); state.events.push({ id: randomUUID(), kind: 'thread', projectId: data.project, path: data.path, actor: 'Cedrick', threadId: thread.id, createdAt: thread.createdAt }); });
+      return json(res, 201, { thread });
+    });
   }
-  const threadRoute = route.match(/^\/api\/threads\/([^/]+)\/(reply|resolve)$/);
+  const threadRoute = route.match(/^\/api\/threads\/([^/]+)\/(reply|resolve|reopen|reattach)$/);
   if (threadRoute && req.method === 'POST') {
     const data = await body(req);
     const thread = store.state.threads.find(t => t.id === threadRoute[1]);
     if (!thread) fail(404, 'Thread not found');
-    if (threadRoute[2] === 'resolve') {
-      await store.update(() => { thread.status = 'resolved'; thread.resolvedAt = new Date().toISOString(); });
+    const action = threadRoute[2];
+    if (action === 'reattach') {
+      if (thread.projectId !== data.project || !data.anchor?.revision) fail(400, 'Project and revision required');
+      const project = await projectFor(data.project);
+      return withProjectLock(project.id, async () => {
+        const anchor = await checkedAnchor(project, data);
+        await store.update(state => {
+          const current = state.threads.find(t => t.id === thread.id);
+          current.path = data.path;
+          current.anchor = anchor;
+        });
+        return json(res, 200, { thread: store.state.threads.find(t => t.id === thread.id) });
+      });
+    } else if (action === 'resolve' || action === 'reopen') {
+      await store.update(() => {
+        thread.status = action === 'resolve' ? 'resolved' : 'open';
+        if (action === 'resolve') thread.resolvedAt = new Date().toISOString();
+        else delete thread.resolvedAt;
+      });
     } else {
       if (!data.text?.trim() || data.text.length > 10_000) fail(400, 'Reply text of up to 10,000 characters required');
       const session = data.sessionId && store.state.sessions.find(s => s.id === data.sessionId && s.projectId === thread.projectId);
       if (data.author === 'agent' && !session) fail(403, 'Active agent session required');
       await store.update(state => {
-        thread.messages.push({ id: randomUUID(), author: session?.agent || 'Cedrick', text: data.text.trim(), chatId: session?.chatId || null, createdAt: new Date().toISOString() });
+        if (thread.status === 'resolved') fail(409, 'Reopen this thread before replying');
+        thread.messages.push({ id: randomUUID(), source: session ? 'agent' : 'ui', author: session?.agent || 'Cedrick', text: data.text.trim(), chatId: session?.chatId || null, createdAt: new Date().toISOString() });
         state.events.push({ id: randomUUID(), kind: 'reply', projectId: thread.projectId, path: thread.path, actor: session?.agent || 'Cedrick', threadId: thread.id, createdAt: new Date().toISOString() });
       });
     }

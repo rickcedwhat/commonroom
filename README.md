@@ -15,6 +15,9 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 
 - Changes made in the editor save to the selected local file after 650 ms of inactivity. A revision check prevents overwriting a file that changed on disk. If there is a conflict, the unsaved editor text remains visible.
 - Click the `+` in the editor gutter or press `⌘⌥M` (`Ctrl+Alt+M` on Windows/Linux) to start a thread. A selection offers a range anchor. Nearby declarations are offered as symbol anchors.
+- The header counts unanswered questions and threads with unread agent replies separately. Click it for project threads or use Threads for the current file. Open includes questions and answered threads. Resolve keeps the discussion visible under Resolved and removes it from agent questions. Reopen to continue.
+- Each agent reply, including older replies, starts unread in a new browser profile until it comes into view in the thread. Read markers are local to that browser and origin. Resolving a thread does not mark replies read.
+- Line and range comments follow identifiable code. When the target is ambiguous, open the thread, select the intended code in the editor and use Reattach. Choose the line, range or declaration and confirm. The thread ID and messages stay intact.
 - Questions remain open until resolved. Agent replies can carry a Codex chat ID, so the IDE thread and chat can refer to the same answer.
 - The Context pane holds project decisions, goals, and constraints that the agent API returns alongside open questions.
 - The Activity pane shows changes since the project review checkpoint. Mark reviewed to make a new shared checkpoint. The side pane can be hidden to give the editor more room.

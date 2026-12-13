@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { digest } from '../lib/core.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('thread repair checks revisions and keeps messages, identity and resolution', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'commonroom-thread-test-'));
+  const project = path.join(temp, 'project');
+  await fs.mkdir(project);
+  await fs.writeFile(path.join(project, 'a.ts'), 'a2\n');
+  await fs.writeFile(path.join(project, 'b.ts'), 'b2\n');
+  const config = path.join(temp, 'projects.json');
+  const statePath = path.join(temp, 'state.json');
+  await fs.writeFile(config, JSON.stringify({ projects: [{ id: 'thread-test', name: 'Review items', directory: project }] }));
+  const port = await new Promise((resolve, reject) => { const server = net.createServer(); server.once('error', reject); server.listen(0, '127.0.0.1', () => { const value = server.address().port; server.close(() => resolve(value)); }); });
+  const child = spawn(process.execPath, [path.join(root, 'server.mjs')], { cwd: root, env: { ...process.env, PORT: String(port), NODE_ENV: 'production', LOCAL_DEV_DASHBOARD_CONFIG: config, COMMONROOM_STATE_PATH: statePath }, stdio: 'ignore' });
+  const base = `http://127.0.0.1:${port}`;
+  const get = async route => (await (await fetch(`${base}${route}?project=thread-test`)).json());
+  const post = async (route, body) => { const response = await fetch(`${base}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project: 'thread-test', ...body }) }); return { status: response.status, data: await response.json() }; };
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try { ready = (await fetch(`${base}/api/projects`)).ok; if (ready) break; } catch {}
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.ok(ready, 'server started');
+    const { data: { thread } } = await post('/api/threads', {
+      path: 'a.ts', text: 'Why?', anchor: { kind: 'line', line: 1, revision: digest('a2\n') },
+    });
+    const route = '/api/threads/' + thread.id;
+    const { data: { session } } = await post('/api/agent/session', { agent: 'Codex' });
+    const reply = await post(route + '/reply', { sessionId: session.id, author: 'agent', text: 'Because.' });
+    assert.equal(reply.data.thread.messages[1].source, 'agent');
+    await fs.writeFile(path.join(project, 'a.ts'), 'replacement\n');
+    await get('/api/tree');
+    assert.equal((await get('/api/agent/context')).openThreads[0].anchor.uncertain, true);
+    await post(route + '/resolve');
+    assert.deepEqual((await get('/api/agent/context')).openThreads, []);
+    const repair = anchor => post(route + '/reattach', { path: 'b.ts', anchor });
+    assert.equal((await repair(thread.anchor)).status, 409);
+    const revision = digest('b2\n');
+    assert.equal((await repair({ kind: 'range', line: 1, endLine: 3, revision })).status, 400);
+    assert.equal((await get('/api/threads')).threads[0].path, 'a.ts');
+    const fixed = (await repair({ kind: 'line', line: 1, revision })).data.thread;
+    assert.equal(fixed.status, 'resolved');
+    assert.equal(fixed.path, 'b.ts');
+    assert.equal(fixed.anchor.uncertain, false);
+    assert.equal(fixed.id, thread.id);
+    assert.deepEqual(fixed.messages, reply.data.thread.messages);
+    await post(route + '/reopen');
+    assert.equal((await get('/api/agent/context')).openThreads[0].status, 'open');
+  } finally {
+    child.kill();
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
