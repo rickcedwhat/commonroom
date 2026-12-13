@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { StateStore } from '../lib/state.mjs';
+import { makeAnchor } from '../lib/anchors.mjs';
+import { digest, changedLines } from '../lib/core.mjs';
+import { threadStatus } from '../src/threads.js';
+
+async function fixture(content, input) {
+  const store = new StateStore();
+  store.save = async () => {};
+  await store.observe('demo', 'a', content);
+  const anchor = makeAnchor(input, content, digest(content));
+  store.state.threads.push({ projectId: 'demo', path: 'a', anchor });
+  return { store, anchor };
+}
+
+test('ranges follow a UI insertion and an external edit inside the range', async () => {
+  const text = 'before\nfirst\nlast\nafter';
+  const { store, anchor } = await fixture(text, { kind: 'range', line: 2, endLine: 3 });
+  const edited = 'heading\n' + text;
+  await store.userEdit('demo', 'a', text, edited, changedLines(text, edited));
+  assert.deepEqual([anchor.line, anchor.endLine], [3, 4]);
+  const external = edited.replace('last', 'middle\nlast');
+  await store.observeMany('demo', [{ relative: 'a', content: external }]);
+  assert.deepEqual([anchor.line, anchor.endLine, anchor.revision, anchor.uncertain], [3, 5, digest(external), false]);
+  assert.equal(anchor.snippet, 'first\nlast');
+});
+
+test('duplicate lines require distinct context and deleted targets stay uncertain', async () => {
+  const { store, anchor } = await fixture('a\nx\nb\nx\nc', { kind: 'line', line: 2 });
+  await store.observe('demo', 'a', 'intro\na\nx\nb\nx\nc');
+  assert.equal(anchor.line, 3);
+  await store.observe('demo', 'a', 'intro\na\nb\nx\nc');
+  assert.equal(anchor.uncertain, true);
+  await store.observe('demo', 'a', 'x');
+  assert.equal(anchor.uncertain, true);
+  assert.equal(anchor.snippet, 'x');
+});
+
+test('a declaration follows its unique name but never an ambiguous match', async () => {
+  const { store, anchor } = await fixture('const ready = true;\nrun()', { kind: 'symbol', symbol: 'ready', line: 2 });
+  assert.equal(anchor.line, 1);
+  await store.observe('demo', 'a', 'run()\nconst ready = false;', 'Codex');
+  assert.equal(anchor.line, 2);
+  await store.observe('demo', 'a', 'const ready = true;\nconst ready = false;');
+  assert.equal(anchor.uncertain, true);
+  await store.observe('demo', 'a', 'const readyAgain = 1;');
+  assert.equal(anchor.uncertain, true);
+});
+
+test('a human follow-up is not an agent answer and resolution wins over replies', () => {
+  const thread = { status: 'open', messages: [{ author: 'Cedrick' }, { author: 'Cedrick' }] };
+  assert.equal(threadStatus(thread), 'Question');
+  thread.messages.push({ author: 'Codex' });
+  assert.equal(threadStatus(thread), 'Answered');
+  thread.status = 'resolved';
+  assert.equal(threadStatus(thread), 'Resolved');
+});

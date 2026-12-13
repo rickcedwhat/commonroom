@@ -7,6 +7,31 @@ import { fileURLToPath } from 'node:url';
 
 const sourcePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/main.js');
 
+test('an uncertain thread stays selected when an earlier file load finishes', async () => {
+  const source = await fs.readFile(sourcePath, 'utf8');
+  const state = { project: 'test', file: '', tabs: [], openRequestId: 0 };
+  let finish;
+  const pending = new Promise((_, reject) => { finish = reject; });
+  const selected = [];
+  const openThread = vm.runInNewContext([
+    source.slice(source.indexOf('async function openFile('), source.indexOf('async function saveFile(')),
+    source.slice(source.indexOf('async function openThread('), source.indexOf('function openComposer(')),
+    'openThread',
+  ].join('\n'), {
+    state, clearTimeout, activeTab: () => null, renderTabs() {}, clearNotice() {}, persistTabs() {},
+    api: () => pending, fileQuery: file => file, isImageFile: () => false, isUnsupportedMedia: () => false,
+    showPanel: () => selected.push(state.activeThread), updateUrl() {},
+    notice: message => selected.push(message),
+  });
+  const first = openThread({ projectId: 'test', id: 'first', path: 'a.ts', anchor: { line: 1 } });
+  await openThread({ projectId: 'test', id: 'second', path: 'b.ts', anchor: { uncertain: true } });
+  finish(new Error('File no longer available'));
+  await first;
+  assert.deepEqual(selected, ['second']);
+  assert.equal(state.activeThread, 'second');
+  assert.equal(state.file, '');
+});
+
 for (const outcome of ['success', 'error']) {
   test(`delayed ${outcome} file response cannot change a tab renamed while loading`, async () => {
     const source = await fs.readFile(sourcePath, 'utf8');

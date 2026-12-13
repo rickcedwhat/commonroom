@@ -1,3 +1,4 @@
+import { isAgentReply, threadStatus } from './threads.js';
 import * as monaco from 'monaco-editor';
 import EditorWorker from '../node_modules/monaco-editor/esm/vs/editor/editor.worker.js?worker';
 import TsWorker from '../node_modules/monaco-editor/esm/vs/language/typescript/ts.worker.js?worker';
@@ -20,7 +21,7 @@ const storageSet = (key, value) => { try { localStorage.setItem(key, value); } c
 const state = {
   project: qs.get('project') || storageGet('commonroom-project') || 'career-hub',
   file: qs.get('file') || '', lineTarget: Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], contextNotes: [],
-  panel: 'activity', panelOpen: true, threadsScope: 'file', activeThread: qs.get('thread') || null,
+  panel: 'activity', panelOpen: true, threadFilter: 'all', threadsScope: 'file', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
   reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
 };
@@ -52,7 +53,7 @@ $('#app').innerHTML = `
       <span id="branch" class="branch"></span><span class="top-spacer"></span>
       <button id="files-toggle" class="top-action mobile-files" type="button">Files</button>
       <span class="local-status"><span class="live-dot"></span> Local workspace</span>
-      <button id="questions-shortcut" class="top-action" type="button">Questions <span id="question-count">0</span></button>
+      <button id="questions-shortcut" class="top-action" type="button"><span id="question-count" title="Project questions">Questions</span></button>
     </header>
     <div class="work-area">
       <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span class="explorer-head-actions"><span id="file-count"></span><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
@@ -218,7 +219,6 @@ function renderTree() {
   $('#file-count').textContent = countFiles(state.tree);
   $('#branch').textContent = state.branch ? `⎇ ${state.branch}` : '';
 }
-function renderQuestionsCount() { $('#question-count').textContent = state.threads.filter(t => t.status === 'open' && t.messages.length === 1).length; }
 function eventSummary(event) {
   if (event.kind === 'context') return `${event.actor} added project context`;
   if (event.kind === 'summary') return event.title;
@@ -271,29 +271,90 @@ function visibleEvents(events) {
     return [{ ...summary, kind: 'summary' }];
   });
 }
-function threadCard(thread) {
-  const first = thread.messages[0];
-  return `<button class="thread-card ${thread.id === state.activeThread ? 'active' : ''}" data-thread="${thread.id}"><span class="thread-card-top"><span class="thread-badge ${thread.anchor?.uncertain ? '' : thread.messages.length > 1 ? 'answered' : ''}">${thread.anchor?.uncertain ? 'Reattach' : thread.messages.length > 1 ? 'Answered' : 'Question'}</span><small>${escapeHtml(thread.path)} · ${thread.anchor?.line || 1}</small></span><strong>${escapeHtml(first?.text || '')}</strong><small>${thread.messages.length} ${thread.messages.length === 1 ? 'message' : 'messages'} · ${stamp(thread.createdAt)}</small></button>`;
+function unreadReplies(thread) {
+  return thread.messages.slice(1).filter(m => isAgentReply(m) && !storageGet(readKey(thread, m)));
 }
-function currentThreads() { return state.threads.filter(t => t.projectId === state.project && (state.threadsScope === 'all' || t.path === state.file || !state.file)); }
-function symbolOptions() {
-  const lines = editor.getValue().split('\n');
-  const line = state.anchor?.line || 1;
-  const found = [];
-  for (let i = line - 1; i >= Math.max(0, line - 100); i--) {
-    const match = lines[i]?.match(/\b(?:export\s+)?(?:async\s+)?(?:function|class|const|let|interface|type)\s+([A-Za-z_$][\w$]*)/);
-    if (match) { found.push(match[1]); if (found.length === 2) break; }
+function readKey(thread, message) {
+  return `commonroom-read:${thread.projectId}:${thread.id}:${message.id}`;
+}
+function renderQuestionsCount() {
+  const unanswered = state.threads.filter(t => threadStatus(t) === 'Question').length;
+  const unread = state.threads.filter(t => unreadReplies(t).length).length;
+  $('#question-count').textContent = `${unanswered} unanswered · ${unread} unread`;
+}
+const replyObserver = new IntersectionObserver(entries => {
+  if (!state.panelOpen || state.panel !== 'threads' || document.hidden) return;
+  const thread = state.threads.find(t => t.id === state.activeThread);
+  if (!thread) return;
+  for (const { target, isIntersecting, intersectionRect } of entries) {
+    if (!isIntersecting || !intersectionRect.height || !target.isConnected) continue;
+    const message = thread.messages.find(m => m.id === target.dataset.unread);
+    if (!message) continue;
+    storageSet(readKey(thread, message), '1');
+    replyObserver.unobserve(target);
+    target.querySelector('.new-reply')?.remove();
   }
-  return found;
+  renderQuestionsCount();
+}, { root: $('#panel-content') });
+function observeReplies() {
+  replyObserver.disconnect();
+  if (state.panelOpen && !document.hidden) {
+    for (const node of document.querySelectorAll('#panel-content [data-unread]')) replyObserver.observe(node);
+  }
+}
+document.addEventListener('visibilitychange', observeReplies);
+
+function badge(thread) {
+  const status = threadStatus(thread);
+  return `<span class="thread-badge ${status.toLowerCase()}">${status}</span>`;
+}
+function locationLabel({ path, anchor }) {
+  if (anchor.uncertain) return escapeHtml(path) + ' · Needs reattachment';
+  const label = anchor.kind === 'symbol' ? anchor.symbol : anchor.kind === 'range' ? `lines ${anchor.line}–${anchor.endLine}` : `line ${anchor.line}`;
+  return escapeHtml(path + ' · ' + label);
+}
+function threadCard(thread) {
+  return `<button class="thread-card" data-thread="${thread.id}">
+    <span class="thread-card-top">${badge(thread)}${unreadReplies(thread).length ? '<span class="new-reply">Unread</span>' : ''}<small>${locationLabel(thread)}</small></span>
+    <strong>${escapeHtml(thread.messages[0].text)}</strong>
+    <small>${thread.messages.length} ${thread.messages.length === 1 ? 'message' : 'messages'} · ${stamp(thread.createdAt)}</small></button>`;
+}
+function renderThreadList() {
+  const project = state.threadsScope === 'all' || !state.file;
+  const threads = state.threads.filter(t => project || t.path === state.file);
+  const filtered = threads.filter(t => state.threadFilter === 'all' ||
+    (state.threadFilter === 'unread' ? unreadReplies(t).length : state.threadFilter === t.status));
+  const filters = ['all','open','unread','resolved'].map(key =>
+    `<button id="filter-${key}" data-filter="${key}" aria-pressed="${state.threadFilter === key}">${key[0].toUpperCase()+key.slice(1)}</button>`).join('');
+  return `${renderComposer()}<div class="panel-section-head"><h2>${project ? 'Project' : 'File'} threads</h2></div>
+    <div class="thread-filters">${filters}</div>${filtered.map(threadCard).join('') || '<div class="empty-panel">No matching threads.</div>'}`;
 }
 function renderThreadDetail(thread) {
-  if (!thread) return '';
-  return `<div class="thread-detail"><button class="back-button" data-back-threads>← All threads</button><div class="thread-location">${escapeHtml(thread.path)} · ${thread.anchor.kind === 'symbol' ? escapeHtml(thread.anchor.symbol) : `line ${thread.anchor.line}`}${thread.anchor.uncertain ? ' · anchor needs reattachment' : ''}</div>${thread.messages.map(message => `<div class="message"><div class="message-meta"><strong>${escapeHtml(message.author)}</strong><small>${stamp(message.createdAt)}</small></div><p>${escapeHtml(message.text)}</p>${message.chatId ? `<small>Linked to Codex chat ${escapeHtml(message.chatId.slice(0, 8))}</small>` : ''}</div>`).join('')}<label class="field-label" for="reply-input">Reply</label><textarea id="reply-input" placeholder="Continue this thread"></textarea><div class="thread-actions"><button class="secondary-button" data-resolve="${thread.id}">Resolve</button><button class="primary-button" data-reply="${thread.id}">Post reply</button></div></div>`;
+  const resolved = thread.status === 'resolved';
+  const unread = new Set(unreadReplies(thread));
+  return `<div class="thread-detail">
+    <button class="back-button" data-back-threads>← Threads</button>
+    <div class="thread-location">${badge(thread)} ${locationLabel(thread)}</div>
+    ${thread.anchor.uncertain ? `<pre class="anchor-preview">${escapeHtml(thread.anchor.snippet)}</pre>` : ''}
+    <button class="back-button" data-reattach="${thread.id}">Reattach to editor selection</button>
+    ${thread.messages.map(m => `<div class="message" ${unread.has(m) ? `data-unread="${m.id}"` : ''}>
+      <div class="message-meta"><strong>${escapeHtml(m.author)}</strong>${unread.has(m) ? '<span class="new-reply">Unread</span>' : ''}<small>${stamp(m.createdAt)}</small></div>
+      <p>${escapeHtml(m.text)}</p>${m.chatId ? `<small>Linked to Codex chat ${escapeHtml(m.chatId.slice(0, 8))}</small>` : ''}</div>`).join('')}
+    ${resolved ? `<button class="secondary-button" data-status="reopen">Reopen</button>` :
+    `<label class="field-label" for="reply-input">Reply</label><textarea id="reply-input" placeholder="Continue this thread"></textarea>
+    <div class="thread-actions"><button class="secondary-button" data-status="resolve">Resolve</button><button class="primary-button" data-reply="${thread.id}">Post reply</button></div>`}</div>`;
 }
 function renderComposer() {
-  if (!state.anchor) return '';
-  const symbols = symbolOptions();
-  return `<div class="composer"><div class="composer-title"><strong>New comment</strong><button class="icon-button" data-close-composer aria-label="Close comment">×</button></div><div class="field-label">Attach to</div><div class="anchor-options"><label><input type="radio" name="anchor" value="line" checked> Line ${state.anchor.line}</label>${state.anchor.endLine > state.anchor.line ? `<label><input type="radio" name="anchor" value="range"> Lines ${state.anchor.line}–${state.anchor.endLine}</label>` : ''}${symbols.map(symbol => `<label><input type="radio" name="anchor" value="symbol:${escapeHtml(symbol)}"> ${escapeHtml(symbol)}</label>`).join('')}</div><textarea id="comment-input" placeholder="Ask a question or leave feedback"></textarea><div class="composer-foot"><span>Starts a thread that Codex can answer</span><button class="primary-button" id="post-comment">Post thread</button></div></div>`;
+  const draft = state.anchor;
+  if (!draft) return '';
+  const options = [['line', 'Line ' + draft.line]];
+  if (draft.endLine > draft.line) options.push(['range', `Lines ${draft.line}–${draft.endLine}`]);
+  for (const name of draft.symbols) options.push(['symbol:' + name, name]);
+  return `<div class="composer"><div class="composer-title"><strong>${draft.thread ? 'Reattach thread' : 'New comment'}</strong><button class="icon-button" data-close-composer aria-label="Close comment">×</button></div>
+    <div class="field-label">Attach to ${escapeHtml(draft.file)}</div>
+    <div class="anchor-options">${options.map(([value,label]) => `<label><input type="radio" name="anchor" value="${escapeHtml(value)}" ${draft.choice === value ? 'checked' : ''}> ${escapeHtml(label)}</label>`).join('')}</div>
+    ${draft.thread ? '' : `<textarea id="comment-input" placeholder="Ask a question or leave feedback">${escapeHtml(draft.text)}</textarea>`}
+    <div class="composer-foot"><button class="back-button" data-retarget>Use current selection</button><button class="primary-button" id="post-comment">${draft.thread ? 'Reattach' : 'Post thread'}</button></div></div>`;
 }
 function renderPanel() {
   $('.panel-tabs [data-panel="activity"]').classList.toggle('selected', state.panel === 'activity');
@@ -314,8 +375,8 @@ function renderPanel() {
     panel.innerHTML = `<div class="activity-review-controls"><div class="panel-section-head"><div><h2>Review changes</h2><p>${recent.length} unreviewed ${recent.length === 1 ? 'change' : 'changes'} in ${fileCount} ${fileCount === 1 ? 'file' : 'files'}</p></div>${recent.length ? '<button class="secondary-button" id="mark-reviewed">Mark all reviewed</button>' : ''}</div><div class="bridge-help">Agent bridge: <code>npm run bridge</code> <button id="copy-bridge">Copy setup</button></div></div><div class="activity-list" tabindex="0" role="region" aria-label="Activity entries">${visible.length ? visible.map(event => eventCard(event, 'review')).join('') : '<div class="empty-panel">You are caught up.</div>'}<button class="history-toggle" id="history-toggle">${state.showHistory ? 'Hide history' : 'Show history'}</button>${state.showHistory ? visibleEvents(state.events.filter(event => !recentIds.has(event.id)).slice(0, 30)).map(event => eventCard(event, 'history')).join('') : ''}</div>`;
   } else if (state.panel === 'threads') {
     const selected = state.threads.find(t => t.id === state.activeThread);
-    const threads = currentThreads();
-    panel.innerHTML = selected ? renderThreadDetail(selected) : `${renderComposer()}<div class="panel-section-head"><div><h2>${state.threadsScope === 'all' ? 'Project questions' : 'File threads'}</h2><p>${threads.filter(t => t.status === 'open' && t.messages.length === 1).length} unanswered</p></div></div>${threads.length ? threads.map(threadCard).join('') : '<div class="empty-panel">No threads here yet. Select code and press ⌘⌥M, or click the gutter.</div>'}`;
+    panel.innerHTML = selected ? renderThreadDetail(selected) : renderThreadList();
+    observeReplies();
   } else {
     panel.innerHTML = `<div class="panel-section-head"><div><h2>Shared context</h2><p>Project notes visible to you and agents</p></div></div>${state.contextNotes.slice().reverse().map(note => `<div class="context-card"><span class="context-label">${escapeHtml(note.author)} · ${stamp(note.createdAt)}</span><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.text)}</p></div>`).join('') || '<div class="empty-panel">No context notes yet. Add a decision, constraint, or project goal.</div>'}<div class="context-composer"><input id="context-title" maxlength="160" placeholder="Title, such as a decision or constraint" aria-label="Context note title"><textarea id="context-text" placeholder="What should you and the agents remember?" aria-label="Context note text"></textarea><button id="add-context" class="primary-button">Add context</button></div>`;
   }
@@ -332,10 +393,13 @@ function renderPanel() {
 }
 function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); const list = $('#panel-content .activity-list'); if (list) list.scrollTop = 0; else $('#panel-content').scrollTop = 0; editor.layout(); }
 function hidePanel() { state.panelOpen = false; $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
+let sideRequest = 0;
 async function refreshSide(renderExplorer = true) {
+  const request = ++sideRequest;
   const projectId = state.project;
   const [threads, events, review, context] = await Promise.all([api(`/api/threads?${projectQuery()}`), api(`/api/events?${projectQuery()}`), api(`/api/review?${projectQuery()}`), api(`/api/context?${projectQuery()}`)]);
-  if (projectId !== state.project) return;
+  if (projectId !== state.project || request !== sideRequest) return;
+  const radio = document.activeElement?.name === 'anchor' ? document.activeElement.value : null;
   const draftIds = ['comment-input', 'reply-input', 'context-title', 'context-text'];
   const drafts = Object.fromEntries(draftIds.map(id => [id, document.getElementById(id)?.value]));
   const focusedId = draftIds.includes(document.activeElement?.id) ? document.activeElement.id : null;
@@ -344,6 +408,7 @@ async function refreshSide(renderExplorer = true) {
   state.reviewedId = review.checkpoint?.id || ''; state.pending = review.pending || [];
   renderQuestionsCount(); renderPanel(); if (renderExplorer) renderTree(); renderDecorations(); refreshReviewDiff();
   for (const [id, value] of Object.entries(drafts)) if (value !== undefined && document.getElementById(id)) document.getElementById(id).value = value;
+  if (radio) [...document.querySelectorAll('input[name="anchor"]')].find(input => input.value === radio)?.focus({ preventScroll: true });
   if (focusedId && document.getElementById(focusedId)) { const input = document.getElementById(focusedId); input.focus(); input.setSelectionRange(selection.start, selection.end); }
 }
 let decorations = [];
@@ -392,7 +457,7 @@ document.addEventListener('click', event => {
   renderReviewDecorations();
 }, true);
 function renderDecorations() {
-  const threadLines = new Set(state.threads.filter(t => t.path === state.file && t.status === 'open').map(t => t.anchor.line));
+  const threadLines = new Set(state.threads.filter(t => t.path === state.file && !t.anchor.uncertain && t.status === 'open').map(t => t.anchor.line));
   const markers = [...threadLines].map(line => ({ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, glyphMarginClassName: 'comment-glyph', glyphMarginHoverMessage: { value: 'Open comment thread' } } }));
   if (hoverLine && !threadLines.has(hoverLine)) markers.push({ range: new monaco.Range(hoverLine, 1, hoverLine, 1), options: { isWholeLine: true, glyphMarginClassName: 'add-comment-glyph', glyphMarginHoverMessage: { value: 'Add comment to line ' + hoverLine } } });
   decorations = editor.deltaDecorations(decorations, markers);
@@ -574,7 +639,7 @@ async function openFile(file, line = null) {
     }
     if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
     state.loading = true;
-    state.file = file; state.lineTarget = line; state.activeThread = null;
+    state.anchor = null; state.file = file; state.lineTarget = line; state.activeThread = null;
     activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []);
     state.hash = tab.hash || ''; state.savedContent = tab.savedContent || ''; state.conflict = !!tab.conflict; hoverLine = 0;
     editor.setModel(tab.model || null);
@@ -632,11 +697,65 @@ async function saveFile() {
 function scheduleSave() { clearTimeout(state.saveTimer); $('#save-state').textContent = 'Editing'; renderTabs(); state.saveTimer = setTimeout(saveFile, 650); }
 editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []); renderReviewDecorations(); scheduleSave(); } });
 editor.onDidChangeCursorPosition(e => { $('#cursor-position').textContent = `Line ${e.position.lineNumber}, Column ${e.position.column}`; const tab = activeTab(); if (tab) tab.position = e.position; });
-function openComposer(line = null) {
-  if (!state.file || !activeTab()?.model) return;
+async function openThread(thread) {
+  if (thread.projectId !== state.project) return;
+  state.anchor = null;
+  if (thread.anchor.uncertain) {
+    // No file to open, but this selection still supersedes pending navigation.
+    state.openRequestId++;
+  } else {
+    const request = state.openRequestId + 1;
+    await openFile(thread.path, thread.anchor.line);
+    if (request !== state.openRequestId || state.project !== thread.projectId) return;
+  }
+  state.activeThread = thread.id;
+  showPanel('threads');
+  updateUrl();
+}
+function openComposer(line = null, thread = null, text = '') {
+  if (!state.file || !activeTab()?.model) return notice('Open a text file and select a target first.', 'error');
   const selection = editor.getSelection();
-  state.anchor = { line: line || selection.startLineNumber, endLine: line || selection.endLineNumber, snippet: editor.getModel()?.getLineContent(line || selection.startLineNumber) || '', revision: state.hash };
-  state.activeThread = null; state.threadsScope = 'file'; showPanel('threads'); $('#comment-input')?.focus();
+  const start = line || selection.startLineNumber;
+  const end = line || selection.endLineNumber;
+  const content = editor.getValue();
+  const symbols = [];
+  const lines = content.split('\n');
+  for (let i = start - 1; i >= Math.max(0, start - 100) && symbols.length < 2; i--) {
+    const name = lines[i]?.match(/\b(?:function|class|const|let|interface|type)\s+([\w$]+)/)?.[1];
+    if (name && !symbols.includes(name)) symbols.push(name);
+  }
+  state.anchor = { file: state.file, content, line: start, endLine: end, symbols, choice: end > start ? 'range' : 'line', thread, text };
+  state.activeThread = null;
+  state.threadFilter = 'all';
+  state.threadsScope = 'file';
+  showPanel('threads');
+  $('#comment-input')?.focus();
+}
+$('#panel-content').addEventListener('change', e => {
+  if (state.anchor && e.target.name === 'anchor') state.anchor.choice = e.target.value;
+});
+$('#panel-content').addEventListener('input', e => {
+  if (state.anchor && e.target.id === 'comment-input') state.anchor.text = e.target.value;
+});
+async function submitAnchor() {
+  const draft = state.anchor;
+  if (!draft || draft.sending || (!draft.thread && !draft.text.trim())) return;
+  draft.sending = true;
+  try {
+    if (editor.getValue() !== draft.content) throw new Error('Code changed. Select the target and click Use current selection.');
+    if (!await saveFile() || state.anchor !== draft || state.file !== draft.file) return;
+    if (draft.content !== state.savedContent || editor.getValue() !== draft.content) throw new Error('Code changed. Select the target again.');
+    const [kind, symbol] = draft.choice.split(':');
+    const anchor = { line: draft.line, endLine: draft.endLine, kind, symbol, revision: state.hash };
+    const route = draft.thread ? '/api/threads/' + draft.thread + '/reattach' : '/api/threads';
+    const { thread } = await api(route, { method: 'POST', body: JSON.stringify({ project: state.project, path: draft.file, text: draft.text.trim(), anchor }) });
+    if (state.anchor !== draft) return;
+    state.anchor = null;
+    state.activeThread = thread.id;
+    await refreshSide();
+    updateUrl();
+  } catch (error) { notice(error.message, 'error'); }
+  finally { draft.sending = false; }
 }
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyM, () => openComposer());
 function cycleTab(direction) {
@@ -654,8 +773,8 @@ editor.onMouseMove(e => {
 editor.onMouseLeave(() => { if (hoverLine) { hoverLine = 0; renderDecorations(); } });
 editor.onMouseDown(e => {
   if (e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) {
-    const thread = state.threads.find(t => t.path === state.file && t.anchor.line === e.target.position?.lineNumber && t.status === 'open');
-    if (thread) { state.activeThread = thread.id; showPanel('threads'); updateUrl(); }
+    const thread = state.threads.find(t => t.path === state.file && !t.anchor.uncertain && t.anchor.line === e.target.position?.lineNumber && t.status === 'open');
+    if (thread) { state.anchor = null; state.activeThread = thread.id; showPanel('threads'); updateUrl(); }
     else openComposer(e.target.position?.lineNumber);
   }
 });
@@ -673,7 +792,7 @@ async function closeTab(file, expectedProject = state.project) {
   if (tab.model && tab.model.getValue() !== tab.savedContent && !confirm(`Discard unsaved changes in ${file}?`)) return;
   const wasActive = file === state.file;
   if (tab.loadPromise) state.openRequestId++;
-  if (wasActive) { editor.setModel(null); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false; state.lineTarget = null; }
+  if (wasActive) { state.anchor = null; state.activeThread = null; editor.setModel(null); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false; state.lineTarget = null; }
   tab.model?.dispose(); state.tabs.splice(index, 1);
   if (wasActive) {
     const next = state.tabs[Math.min(index, state.tabs.length - 1)];
@@ -685,7 +804,7 @@ async function closeTab(file, expectedProject = state.project) {
 }
 $('#panel-close').onclick = hidePanel;
 $('#panel-open').onclick = () => showPanel(state.panel);
-$('#questions-shortcut').onclick = () => { state.activeThread = null; state.anchor = null; state.threadsScope = 'all'; showPanel('threads'); };
+$('#questions-shortcut').onclick = () => { state.activeThread = null; state.anchor = null; state.threadsScope = 'all'; state.threadFilter = 'all'; showPanel('threads'); };
 $('#project-select').onchange = async e => {
   $('#explorer-cancel').click(); closeExplorerMenu();
   clearTimeout(state.saveTimer);
@@ -693,7 +812,7 @@ $('#project-select').onchange = async e => {
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
-  state.tabs = []; state.project = e.target.value; expandedActivity.clear(); folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
+  state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; expandedActivity.clear(); folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
   const activityList = $('#panel-content .activity-list'); if (activityList) activityList.scrollTop = 0;
   state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; storageSet('commonroom-project', state.project); await loadProject();
@@ -798,7 +917,7 @@ $('#file-tree').addEventListener('click', e => {
 });
 $('#file-tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]')?.dataset.closeTab; if (close) { closeTab(close); return; } const file = e.target.closest('[data-tab]')?.dataset.tab; if (file) openFile(file); });
 $('#files-toggle').onclick = () => $('.explorer').classList.toggle('mobile-open');
-$('.panel-tabs').addEventListener('click', e => { const panel = e.target.closest('[data-panel]')?.dataset.panel; if (panel) { state.activeThread = null; if (panel === 'threads') state.threadsScope = 'file'; showPanel(panel); updateUrl(); } });
+$('.panel-tabs').addEventListener('click', e => { const panel = e.target.closest('[data-panel]')?.dataset.panel; if (panel) { state.activeThread = null; if (panel === 'threads') { state.threadsScope = 'file'; state.threadFilter = 'all'; } showPanel(panel); updateUrl(); } });
 $('#panel-content').addEventListener('click', async e => {
   const target = e.target.closest('button'); if (!target) return;
   if (target.id === 'mark-reviewed') { await api('/api/review', { method: 'POST', body: JSON.stringify({ project: state.project }) }); await refreshSide(); return; }
@@ -825,23 +944,40 @@ $('#panel-content').addEventListener('click', async e => {
   }
   if (target.id === 'history-toggle') { state.showHistory = !state.showHistory; renderPanel(); return; }
   if (target.id === 'add-context') { const title = $('#context-title')?.value.trim(), text = $('#context-text')?.value.trim(); if (!title || !text) return; try { await api('/api/context', { method: 'POST', body: JSON.stringify({ project: state.project, title, text }) }); await refreshSide(); } catch (error) { notice(error.message, 'error'); } return; }
-  if (target.dataset.eventDirectory || target.dataset.eventFile || target.dataset.eventMissing) { await openActivityLocation(target.dataset.eventDirectory || target.dataset.eventFile || state.events.find(item => item.id === target.closest('.event-row')?.dataset.eventId)?.path || 'This file', Number(target.dataset.eventLine) || 1, Number(target.dataset.eventEnd) || 1, !!target.dataset.eventDirectory, target.dataset.eventMissing === 'true'); if (target.dataset.eventThread) { state.activeThread = target.dataset.eventThread; showPanel('threads'); updateUrl(); } return; }
-  if (target.dataset.thread) { const thread = state.threads.find(t => t.id === target.dataset.thread); if (thread) await openFile(thread.path, thread.anchor.line); state.activeThread = target.dataset.thread; showPanel('threads'); updateUrl(); return; }
+  if (target.dataset.eventThread) {
+    const thread = state.threads.find(t => t.id === target.dataset.eventThread);
+    if (thread) return openThread(thread);
+  }
+  if (target.dataset.eventDirectory || target.dataset.eventFile || target.dataset.eventMissing) { await openActivityLocation(target.dataset.eventDirectory || target.dataset.eventFile || state.events.find(item => item.id === target.closest('.event-row')?.dataset.eventId)?.path || 'This file', Number(target.dataset.eventLine) || 1, Number(target.dataset.eventEnd) || 1, !!target.dataset.eventDirectory, target.dataset.eventMissing === 'true'); return; }
+  if (target.dataset.filter) { state.threadFilter = target.dataset.filter; renderPanel(); return; }
+  if (target.dataset.thread) {
+    const thread = state.threads.find(t => t.id === target.dataset.thread);
+    if (!thread) return;
+    await openThread(thread);
+    return;
+  }
   if (target.hasAttribute('data-back-threads')) { state.activeThread = null; showPanel('threads'); updateUrl(); return; }
-  if (target.hasAttribute('data-close-composer')) { state.anchor = null; renderPanel(); return; }
-  if (target.id === 'post-comment') {
-    const text = $('#comment-input')?.value.trim(); if (!text) return;
-    const choice = document.querySelector('input[name="anchor"]:checked')?.value || 'line';
-    const anchor = { ...state.anchor, kind: choice.startsWith('symbol:') ? 'symbol' : choice, symbol: choice.startsWith('symbol:') ? choice.slice(7) : null };
-    try { const result = await api('/api/threads', { method: 'POST', body: JSON.stringify({ project: state.project, path: state.file, text, anchor }) }); state.anchor = null; state.activeThread = result.thread.id; await refreshSide(); updateUrl(); } catch (error) { notice(error.message, 'error'); }
+  if (target.dataset.reattach) { openComposer(null, target.dataset.reattach); return; }
+  if (target.hasAttribute('data-retarget')) { openComposer(null, state.anchor.thread, state.anchor.text); return; }
+  if (target.hasAttribute('data-close-composer')) { state.activeThread = state.anchor?.thread || null; state.anchor = null; renderPanel(); return; }
+  if (target.id === 'post-comment') return submitAnchor();
+  if (target.dataset.status) {
+    try {
+      await api('/api/threads/' + state.activeThread + '/' + target.dataset.status, { method: 'POST', body: '{}' });
+      await refreshSide();
+    } catch (error) { notice(error.message, 'error'); }
     return;
   }
   if (target.dataset.reply) {
     const text = $('#reply-input')?.value.trim(); if (!text) return;
-    try { await api(`/api/threads/${target.dataset.reply}/reply`, { method: 'POST', body: JSON.stringify({ text }) }); await refreshSide(); } catch (error) { notice(error.message, 'error'); }
+    try {
+      await api(`/api/threads/${target.dataset.reply}/reply`, { method: 'POST', body: JSON.stringify({ text }) });
+      if (state.activeThread === target.dataset.reply && $('#reply-input')?.value.trim() === text) $('#reply-input').value = '';
+      await refreshSide();
+    } catch (error) { notice(error.message, 'error'); }
     return;
   }
-  if (target.dataset.resolve) { await api(`/api/threads/${target.dataset.resolve}/resolve`, { method: 'POST', body: '{}' }); state.activeThread = null; await refreshSide(); }
+
 });
 
 async function loadProject() {
@@ -955,7 +1091,8 @@ async function init() {
     if (!state.projects.some(p => p.id === state.project)) { state.project = state.projects[0]?.id; folderStates = readFolderStates(); }
     state.reviewedId = '';
     renderProjects(); await loadProject();
-    if (qs.get('thread')) { state.activeThread = qs.get('thread'); showPanel('threads'); }
+    const linked = state.threads.find(t => t.id === qs.get('thread'));
+    if (linked) await openThread(linked);
     setInterval(pollWorkspace, 3000);
   } catch (error) { notice(error.message, 'error'); }
 }
