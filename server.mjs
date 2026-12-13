@@ -186,6 +186,7 @@ async function projectActivity(project) {
   const events = store.state.events.filter(event => event.projectId === project.id);
   const summaries = store.state.summaries.filter(summary => summary.projectId === project.id);
   const checkpoint = store.state.checkpoints[project.id] || null;
+  const reviewedIds = [...(store.state.reviewedEvents?.[project.id] || [])];
   const queryPath = event => event.changeType === 'directory' || event.entryType === 'directory' || event.beforeHash === 'directory' || event.afterHash === 'directory' ? `${event.path}/` : event.path;
   const excludedQueries = await ignoredPaths(project.directory, [
     ...events.filter(event => event.path).map(queryPath),
@@ -200,7 +201,7 @@ async function projectActivity(project) {
     const firstEvent = includedEvents[0];
     return { ...summary, paths, path: firstEvent?.path || paths[0], startLine: firstEvent?.startLine, eventIds };
   }).filter(summary => summary.eventIds.length);
-  return { events: visibleEvents, summaries: visibleSummaries, checkpoint };
+  return { events: visibleEvents, summaries: visibleSummaries, checkpoint, reviewedIds };
 }
 async function scanProject(project, nodes) {
   const files = [];
@@ -362,7 +363,7 @@ async function api(req, res, url) {
   if (route === '/api/review' && req.method === 'GET') {
     const activity = await projectActivity(await projectFor(projectId));
     const checkpoint = activity.checkpoint;
-    const pending = pendingReviewEvents(activity.events, checkpoint?.id);
+    const pending = pendingReviewEvents(activity.events, checkpoint?.id, activity.reviewedIds);
     return json(res, 200, { checkpoint, pendingCount: pending.length, pending });
   }
   if (route === '/api/review/diff' && req.method === 'GET') {
@@ -371,7 +372,7 @@ async function api(req, res, url) {
     const content = await readText(await safeFile(project, relative));
     const currentHash = digest(content);
     const events = store.state.events.filter(event => event.projectId === projectId);
-    const pending = pendingReviewEvents(events, store.state.checkpoints[projectId]?.id).filter(event => event.path === relative);
+    const pending = pendingReviewEvents(events, store.state.checkpoints[projectId]?.id, store.state.reviewedEvents?.[projectId]).filter(event => event.path === relative);
     const base = store.state.reviewBases?.[projectId]?.[relative];
     const actors = [...new Set(pending.map(event => event.actor))];
     const firstPendingIndex = events.findIndex(event => event.id === pending[0]?.id);
@@ -382,8 +383,33 @@ async function api(req, res, url) {
   if (route === '/api/review' && req.method === 'POST') {
     const data = await body(req); await projectFor(data.project);
     const checkpoint = { id: randomUUID(), projectId: data.project, kind: 'review', actor: 'Cedrick', createdAt: new Date().toISOString() };
-    await store.update(state => { state.events.push(checkpoint); state.checkpoints[data.project] = checkpoint; (state.reviewBases ||= {})[data.project] = {}; });
+    await store.update(state => { state.events.push(checkpoint); state.checkpoints[data.project] = checkpoint; (state.reviewBases ||= {})[data.project] = {}; (state.reviewedEvents ||= {})[data.project] = []; });
     return json(res, 201, { checkpoint });
+  }
+  if (route === '/api/review/items' && req.method === 'POST') {
+    const data = await body(req); await projectFor(data.project);
+    if (!Array.isArray(data.eventIds) || !data.eventIds.length || data.eventIds.length > 10_000 || data.eventIds.some(id => typeof id !== 'string') || new Set(data.eventIds).size !== data.eventIds.length) fail(400, 'Valid event IDs required');
+    const result = await store.updateAtomic(state => {
+      const pending = pendingReviewEvents(state.events.filter(event => event.projectId === data.project), state.checkpoints[data.project]?.id, state.reviewedEvents?.[data.project]);
+      const selectedIds = new Set(data.eventIds);
+      const selected = pending.filter(event => selectedIds.has(event.id));
+      if (selected.length !== data.eventIds.length) fail(409, 'Review queue changed; refresh and try again');
+      const paths = [...new Set(selected.map(event => event.path).filter(Boolean))];
+      for (const relative of paths) {
+        if (pending.some(event => event.path === relative && !selectedIds.has(event.id))) fail(409, 'Review the remaining changes in this file together');
+      }
+      const reviewed = (state.reviewedEvents ||= {})[data.project] ||= [];
+      reviewed.push(...data.eventIds);
+      for (const relative of paths) {
+        const snapshot = state.snapshots[store.key(data.project, relative)];
+        if (snapshot?.content !== undefined) ((state.reviewBases ||= {})[data.project] ||= {})[relative] = snapshot.content;
+        else delete state.reviewBases?.[data.project]?.[relative];
+      }
+      const review = { id: randomUUID(), projectId: data.project, kind: 'review', actor: 'Cedrick', eventIds: data.eventIds, createdAt: new Date().toISOString() };
+      state.events.push(review);
+      return review;
+    });
+    return json(res, 201, { review: result });
   }
   if (route === '/api/threads' && req.method === 'GET') {
     await projectFor(projectId);
@@ -467,8 +493,8 @@ async function api(req, res, url) {
         const previous = state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)];
         if (!previous || previous.hash !== afterHash) {
           if (afterHash !== 'directory') store.captureReviewBase(state, project.id, data.path, !previous && state.seenPaths?.[project.id]?.[data.path] === 'pending-create');
-          recordEdit(state.events, { projectId: project.id, path: data.path, actor: session.agent, source: 'agent', sessionId: session.id, beforeHash: previous?.hash || null, afterHash, changeType: afterHash === 'directory' ? 'directory' : previous ? 'edit' : 'create' });
-          if (afterHash !== 'directory' && !pendingReviewEvents(state.events.filter(event => event.projectId === project.id), state.checkpoints[project.id]?.id).some(event => event.path === data.path)) delete state.reviewBases[project.id][data.path];
+          recordEdit(state.events, { projectId: project.id, path: data.path, actor: session.agent, source: 'agent', sessionId: session.id, beforeHash: previous?.hash || null, afterHash, changeType: afterHash === 'directory' ? 'directory' : previous ? 'edit' : 'create', ...(afterHash !== 'directory' && (previous?.content !== undefined || !previous) ? changedLines(previous?.content || '', fileContent) : {}) });
+          if (afterHash !== 'directory' && !pendingReviewEvents(state.events.filter(event => event.projectId === project.id), state.checkpoints[project.id]?.id, state.reviewedEvents?.[project.id]).some(event => event.path === data.path)) delete state.reviewBases[project.id][data.path];
         }
       }
       state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)] = { hash: afterHash, content: fileContent, observedAt: new Date().toISOString() };

@@ -24,6 +24,7 @@ const state = {
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
   reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
 };
+const expandedActivity = new Set();
 const $ = selector => document.querySelector(selector);
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const api = async (url, options = {}) => {
@@ -221,16 +222,40 @@ function renderQuestionsCount() { $('#question-count').textContent = state.threa
 function eventSummary(event) {
   if (event.kind === 'context') return `${event.actor} added project context`;
   if (event.kind === 'summary') return event.title;
-  if (event.kind === 'review') return 'Cedrick marked the project reviewed';
+  if (event.kind === 'review') return event.eventIds?.length ? `Cedrick reviewed ${event.eventIds.length} ${event.eventIds.length === 1 ? 'change' : 'changes'}` : 'Cedrick marked the project reviewed';
   if (event.kind === 'edit') return event.actor === 'Unknown' ? `Unattributed ${event.changeType === 'directory' ? 'directory' : 'change'}: ${event.path}` : event.actor === 'Cedrick' ? `${({ create: 'Created', directory: 'Created', rename: 'Renamed', delete: 'Deleted' })[event.changeType] || 'Edited'} ${event.path}` : `${event.actor} ${event.changeType === 'directory' || event.changeType === 'create' ? 'created' : 'edited'} ${event.path}`;
   if (event.kind === 'thread') return `${event.actor} started a thread`;
   if (event.kind === 'reply') return `${event.actor} replied to a thread`;
   return event.kind;
 }
 function eventCard(event, section) {
+  const pending = section === 'review';
+  const reviewButton = path => {
+    const ids = state.pending.filter(item => item.path === path).map(item => item.id);
+    return pending && ids.length ? `<button class="activity-review-item" data-action="review-file" data-review-ids="${escapeHtml(ids.join(','))}" title="Mark all current changes in ${escapeHtml(path)} reviewed" aria-label="Mark all current changes in ${escapeHtml(path)} reviewed">✓</button>` : '';
+  };
+  if (event.kind === 'summary') {
+    const source = pending ? state.pending : state.events;
+    const included = source.filter(item => event.eventIds.includes(item.id));
+    const files = new Map();
+    for (const item of included) {
+      if (!item.path) continue;
+      if (!files.has(item.path)) files.set(item.path, []);
+      files.get(item.path).push(item);
+    }
+    const expanded = expandedActivity.has(event.id);
+    const rows = [...files].map(([file, changes]) => {
+      const first = changes.find(item => item.changeType !== 'delete') || changes[0];
+      const directory = first.entryType === 'directory' || first.changeType === 'directory';
+      const missing = first.changeType === 'delete';
+      const location = first.startLine ? ` · line ${first.startLine}` : '';
+      return `<div class="activity-file-row"><button class="activity-file-link" data-activity-path="${escapeHtml(file)}" data-activity-line="${first.startLine || 1}" data-activity-end="${first.endLine || first.startLine || 1}" data-activity-directory="${directory ? 'true' : ''}" data-activity-missing="${missing ? 'true' : ''}"><span>${escapeHtml(file)}</span><small>${changes.length} ${changes.length === 1 ? 'change' : 'changes'}${location}</small></button>${reviewButton(file)}</div>`;
+    }).join('');
+    return `<div class="event-row activity-summary" data-event-id="${escapeHtml(event.id)}" data-section="${section}"><button id="activity-summary-${escapeHtml(event.id)}" class="event-card" data-summary-toggle="${escapeHtml(event.id)}" aria-expanded="${expanded}"><span class="event-glyph agent"></span><span class="event-copy"><strong>${escapeHtml(event.title)}</strong><span class="event-description">${escapeHtml(event.description)} · ${files.size} ${files.size === 1 ? 'file' : 'files'}</span><small>Agent summary · ${escapeHtml(event.actor)} · ${stamp(event.createdAt)}</small></span><span class="activity-chevron" aria-hidden="true">${expanded ? '▾' : '▸'}</span></button>${expanded ? `<div class="activity-summary-files">${rows || '<span class="activity-missing">No file details available</span>'}</div>` : ''}</div>`;
+  }
   const directory = event.entryType === 'directory' || event.changeType === 'directory';
   const available = event.changeType !== 'delete';
-  return `<div class="event-row ${event.actor === 'Unknown' ? 'unattributed' : ''}" data-event-id="${escapeHtml(event.id)}" data-section="${section}"><button class="event-card" data-action="event" data-event-file="${available && !directory ? escapeHtml(event.path || '') : ''}" data-event-directory="${available && directory ? escapeHtml(event.path) : ''}" data-event-line="${event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong>${event.kind === 'summary' ? `<span class="event-description">${escapeHtml(event.description)}${event.paths?.length > 1 ? ` · ${event.paths.length} files` : ''}</span>` : ''}<small>${event.kind === 'summary' ? 'Agent summary · ' : ''}${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}${event.observedAs ? ' · first observed as Unknown' : ''}</small></span></button>${event.actor === 'Unknown' ? `<button class="unknown-info" data-action="info" title="This change was observed on disk but was not reported through the Commonroom agent bridge. If an agent made it, ask that agent to use the bridge." aria-label="Why is this change Unknown?">ⓘ</button><button class="copy-agent" data-action="copy" data-copy-path="${escapeHtml(event.path)}">Copy instructions for agent</button>` : ''}</div>`;
+  return `<div class="event-row ${event.actor === 'Unknown' ? 'unattributed' : ''}" data-event-id="${escapeHtml(event.id)}" data-section="${section}"><button class="event-card" data-action="event" data-event-file="${available && !directory ? escapeHtml(event.path || '') : ''}" data-event-directory="${available && directory ? escapeHtml(event.path) : ''}" data-event-missing="${!available ? 'true' : ''}" data-event-line="${event.startLine || 1}" data-event-end="${event.endLine || event.startLine || 1}" data-event-thread="${escapeHtml(event.threadId || '')}"><span class="event-glyph ${event.actor === 'Cedrick' ? 'human' : event.actor === 'Unknown' ? 'unknown' : 'agent'}"></span><span class="event-copy"><strong>${escapeHtml(eventSummary(event))}</strong><small>${escapeHtml(event.actor)} · ${stamp(event.updatedAt || event.createdAt)}${event.count > 1 ? ` · ${event.count} saves` : ''}${event.observedAs ? ' · first observed as Unknown' : ''}</small></span></button>${event.actor === 'Unknown' ? `<button class="unknown-info" data-action="info" title="This change was observed on disk but was not reported through the Commonroom agent bridge. If an agent made it, ask that agent to use the bridge." aria-label="Why is this change Unknown?">ⓘ</button><button class="copy-agent" data-action="copy" data-copy-path="${escapeHtml(event.path)}">Copy instructions for agent</button>` : ''}${event.path ? reviewButton(event.path) : ''}</div>`;
 }
 function visibleEvents(events) {
   const byId = new Map();
@@ -278,12 +303,13 @@ function renderPanel() {
   panel.classList.toggle('activity-layout', state.panel === 'activity');
   const focusedButton = panel.contains(document.activeElement) ? document.activeElement.closest('button') : null;
   const focusedRow = focusedButton?.closest('.event-row');
-  const focusKey = focusedButton ? { id: focusedButton.id, eventId: focusedRow?.dataset.eventId, section: focusedRow?.dataset.section, action: focusedButton.dataset.action, thread: focusedButton.dataset.thread } : null;
+  const focusKey = focusedButton ? { id: focusedButton.id, eventId: focusedRow?.dataset.eventId, section: focusedRow?.dataset.section, action: focusedButton.dataset.action, reviewIds: focusedButton.dataset.reviewIds, thread: focusedButton.dataset.thread } : null;
   if (state.panel === 'activity') {
     const recent = pendingEvents();
     const visible = visibleEvents(recent);
     const recentIds = new Set(recent.map(event => event.id));
-    panel.innerHTML = `<div class="activity-review-controls"><div class="panel-section-head"><div><h2>Review changes</h2><p>${visible.length} agent or unattributed activities</p></div>${visible.length ? '<button class="secondary-button" id="mark-reviewed">Mark reviewed</button>' : ''}</div><div class="bridge-help">Agent bridge: <code>npm run bridge</code> <button id="copy-bridge">Copy setup</button></div></div><div class="activity-list" tabindex="0" role="region" aria-label="Activity entries">${visible.length ? visible.map(event => eventCard(event, 'review')).join('') : '<div class="empty-panel">You are caught up.</div>'}<button class="history-toggle" id="history-toggle">${state.showHistory ? 'Hide history' : 'Show history'}</button>${state.showHistory ? visibleEvents(state.events.filter(event => !recentIds.has(event.id)).slice(0, 30)).map(event => eventCard(event, 'history')).join('') : ''}</div>`;
+    const fileCount = new Set(recent.map(event => event.path)).size;
+    panel.innerHTML = `<div class="activity-review-controls"><div class="panel-section-head"><div><h2>Review changes</h2><p>${recent.length} unreviewed ${recent.length === 1 ? 'change' : 'changes'} in ${fileCount} ${fileCount === 1 ? 'file' : 'files'}</p></div>${recent.length ? '<button class="secondary-button" id="mark-reviewed">Mark all reviewed</button>' : ''}</div><div class="bridge-help">Agent bridge: <code>npm run bridge</code> <button id="copy-bridge">Copy setup</button></div></div><div class="activity-list" tabindex="0" role="region" aria-label="Activity entries">${visible.length ? visible.map(event => eventCard(event, 'review')).join('') : '<div class="empty-panel">You are caught up.</div>'}<button class="history-toggle" id="history-toggle">${state.showHistory ? 'Hide history' : 'Show history'}</button>${state.showHistory ? visibleEvents(state.events.filter(event => !recentIds.has(event.id)).slice(0, 30)).map(event => eventCard(event, 'history')).join('') : ''}</div>`;
   } else if (state.panel === 'threads') {
     const selected = state.threads.find(t => t.id === state.activeThread);
     const threads = currentThreads();
@@ -294,7 +320,11 @@ function renderPanel() {
   if (state.panel === 'activity') panel.querySelector('.activity-list').scrollTop = scrollTop;
   else panel.scrollTop = scrollTop;
   if (focusKey?.id) panel.querySelector(`#${focusKey.id}`)?.focus({ preventScroll: true });
-  else if (focusKey?.eventId) [...panel.querySelectorAll('.event-row')].find(el => el.dataset.eventId === focusKey.eventId && el.dataset.section === focusKey.section)?.querySelector(`[data-action="${focusKey.action}"]`)?.focus({ preventScroll: true });
+  else if (focusKey?.eventId) {
+    const row = [...panel.querySelectorAll('.event-row')].find(el => el.dataset.eventId === focusKey.eventId && el.dataset.section === focusKey.section);
+    const button = focusKey.reviewIds ? [...(row?.querySelectorAll('[data-review-ids]') || [])].find(el => el.dataset.reviewIds === focusKey.reviewIds) : row?.querySelector(`[data-action="${focusKey.action}"]`);
+    button?.focus({ preventScroll: true });
+  }
   else if (focusKey?.thread) [...panel.querySelectorAll('[data-thread]')].find(el => el.dataset.thread === focusKey.thread)?.focus({ preventScroll: true });
   else if (focusedActivityList) panel.querySelector('.activity-list')?.focus({ preventScroll: true });
 }
@@ -318,6 +348,27 @@ let decorations = [];
 let hoverLine = 0;
 let reviewDecorations = [];
 let reviewZones = [];
+let activityNavDecorations = [];
+function highlightActivityRange(line, endLine = line) {
+  const model = editor.getModel();
+  if (!model) return;
+  const start = Math.max(1, Math.min(line, model.getLineCount()));
+  const end = Math.max(start, Math.min(endLine, model.getLineCount()));
+  activityNavDecorations = editor.deltaDecorations(activityNavDecorations, [{ range: new monaco.Range(start, 1, end, 1), options: { isWholeLine: true, className: 'activity-target-line', linesDecorationsClassName: 'activity-target-gutter' } }]);
+  editor.revealLineInCenter(start);
+  editor.setPosition({ lineNumber: start, column: 1 });
+}
+async function openActivityLocation(path, line, endLine, directory, missing) {
+  if (missing) { notice(`${path} was deleted; its original location is no longer on disk.`); return; }
+  if (directory) {
+    const folder = [...document.querySelectorAll('#file-tree details.folder')].find(el => el.dataset.folder === path);
+    if (!folder) { notice(`${path} is no longer in Explorer.`); return; }
+    folder.open = true; rememberFolder(path, true); folder.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  await openFile(path, line);
+  if (state.file === path && activeTab()?.model) highlightActivityRange(line, endLine);
+}
 let reviewObservers = [];
 const reviewExpanded = new Set();
 document.addEventListener('pointerdown', event => {
@@ -493,6 +544,7 @@ async function openFile(file, line = null) {
     if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
     state.loading = true;
     state.file = file; state.lineTarget = line; state.activeThread = null;
+    activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []);
     state.hash = tab.hash || ''; state.savedContent = tab.savedContent || ''; state.conflict = !!tab.conflict; hoverLine = 0;
     editor.setModel(tab.model || null);
     state.reviewDiff = null; state.reviewDiffKey = ''; state.reviewRequestId++; reviewExpanded.clear(); renderReviewDecorations();
@@ -547,7 +599,7 @@ async function saveFile() {
   } finally { state.saving = false; }
 }
 function scheduleSave() { clearTimeout(state.saveTimer); $('#save-state').textContent = 'Editing'; renderTabs(); state.saveTimer = setTimeout(saveFile, 650); }
-editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { renderReviewDecorations(); scheduleSave(); } });
+editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []); renderReviewDecorations(); scheduleSave(); } });
 editor.onDidChangeCursorPosition(e => { $('#cursor-position').textContent = `Line ${e.position.lineNumber}, Column ${e.position.column}`; const tab = activeTab(); if (tab) tab.position = e.position; });
 function openComposer(line = null) {
   if (!state.file || !activeTab()?.model) return;
@@ -610,7 +662,7 @@ $('#project-select').onchange = async e => {
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
-  state.tabs = []; state.project = e.target.value; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
+  state.tabs = []; state.project = e.target.value; expandedActivity.clear(); folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
   const activityList = $('#panel-content .activity-list'); if (activityList) activityList.scrollTop = 0;
   state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; storageSet('commonroom-project', state.project); await loadProject();
@@ -719,6 +771,18 @@ $('.panel-tabs').addEventListener('click', e => { const panel = e.target.closest
 $('#panel-content').addEventListener('click', async e => {
   const target = e.target.closest('button'); if (!target) return;
   if (target.id === 'mark-reviewed') { await api('/api/review', { method: 'POST', body: JSON.stringify({ project: state.project }) }); await refreshSide(); return; }
+  if (target.dataset.reviewIds) {
+    target.disabled = true;
+    try { await api('/api/review/items', { method: 'POST', body: JSON.stringify({ project: state.project, eventIds: target.dataset.reviewIds.split(',') }) }); await refreshSide(); }
+    catch (error) { notice(error.message, 'error'); target.disabled = false; await refreshSide(); }
+    return;
+  }
+  if (target.dataset.summaryToggle) {
+    if (expandedActivity.has(target.dataset.summaryToggle)) expandedActivity.delete(target.dataset.summaryToggle);
+    else expandedActivity.add(target.dataset.summaryToggle);
+    renderPanel(); return;
+  }
+  if (target.dataset.activityPath) { await openActivityLocation(target.dataset.activityPath, Number(target.dataset.activityLine) || 1, Number(target.dataset.activityEnd) || 1, target.dataset.activityDirectory === 'true', target.dataset.activityMissing === 'true'); return; }
   if (target.classList.contains('unknown-info')) { notice('Observed on disk without an agent bridge report. Ask the agent to use the bridge and report this path.'); return; }
   if (target.id === 'copy-bridge' || target.dataset.copyPath) {
     const directory = state.projects.find(p => p.id === state.project)?.directory || state.project;
@@ -730,8 +794,7 @@ $('#panel-content').addEventListener('click', async e => {
   }
   if (target.id === 'history-toggle') { state.showHistory = !state.showHistory; renderPanel(); return; }
   if (target.id === 'add-context') { const title = $('#context-title')?.value.trim(), text = $('#context-text')?.value.trim(); if (!title || !text) return; try { await api('/api/context', { method: 'POST', body: JSON.stringify({ project: state.project, title, text }) }); await refreshSide(); } catch (error) { notice(error.message, 'error'); } return; }
-  if (target.dataset.eventDirectory) { const folder = [...document.querySelectorAll('#file-tree details.folder')].find(el => el.dataset.folder === target.dataset.eventDirectory); if (folder) { folder.open = true; rememberFolder(folder.dataset.folder, true); folder.scrollIntoView({ block: 'nearest' }); } return; }
-  if (target.dataset.eventFile) { await openFile(target.dataset.eventFile, Number(target.dataset.eventLine) || 1); if (target.dataset.eventThread) { state.activeThread = target.dataset.eventThread; showPanel('threads'); updateUrl(); } return; }
+  if (target.dataset.eventDirectory || target.dataset.eventFile || target.dataset.eventMissing) { await openActivityLocation(target.dataset.eventDirectory || target.dataset.eventFile || state.events.find(item => item.id === target.closest('.event-row')?.dataset.eventId)?.path || 'This file', Number(target.dataset.eventLine) || 1, Number(target.dataset.eventEnd) || 1, !!target.dataset.eventDirectory, target.dataset.eventMissing === 'true'); if (target.dataset.eventThread) { state.activeThread = target.dataset.eventThread; showPanel('threads'); updateUrl(); } return; }
   if (target.dataset.thread) { const thread = state.threads.find(t => t.id === target.dataset.thread); if (thread) await openFile(thread.path, thread.anchor.line); state.activeThread = target.dataset.thread; showPanel('threads'); updateUrl(); return; }
   if (target.hasAttribute('data-back-threads')) { state.activeThread = null; showPanel('threads'); updateUrl(); return; }
   if (target.hasAttribute('data-close-composer')) { state.anchor = null; renderPanel(); return; }

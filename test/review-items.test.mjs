@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { digest } from '../lib/core.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('reviewing one file leaves others pending and a later edit becomes pending again', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'commonroom-review-items-'));
+  const project = path.join(temp, 'project');
+  await fs.mkdir(project);
+  await fs.writeFile(path.join(project, 'a.ts'), 'a2\n');
+  await fs.writeFile(path.join(project, 'b.ts'), 'b2\n');
+  const config = path.join(temp, 'projects.json');
+  const statePath = path.join(temp, 'state.json');
+  await fs.writeFile(config, JSON.stringify({ projects: [{ id: 'review-items', name: 'Review items', directory: project }] }));
+  const edit = (id, file, before, after) => ({ id, kind: 'edit', projectId: 'review-items', path: file, actor: 'Agent', source: 'agent', beforeHash: digest(before), afterHash: digest(after), changeType: 'edit', startLine: 1, createdAt: new Date().toISOString() });
+  await fs.writeFile(statePath, JSON.stringify({
+    events: [edit('a1', 'a.ts', 'a0\n', 'a1\n'), edit('a2', 'a.ts', 'a1\n', 'a2\n'), edit('b1', 'b.ts', 'b1\n', 'b2\n')],
+    snapshots: { 'review-items:a.ts': { hash: digest('a2\n'), content: 'a2\n' }, 'review-items:b.ts': { hash: digest('b2\n'), content: 'b2\n' } },
+    reviewBases: { 'review-items': { 'a.ts': 'a0\n', 'b.ts': 'b1\n' } },
+    scannedProjects: { 'review-items': true }, seenPaths: { 'review-items': { 'a.ts': 'seen', 'b.ts': 'seen' } },
+  }));
+  const port = await new Promise((resolve, reject) => { const server = net.createServer(); server.once('error', reject); server.listen(0, '127.0.0.1', () => { const value = server.address().port; server.close(() => resolve(value)); }); });
+  const child = spawn(process.execPath, [path.join(root, 'server.mjs')], { cwd: root, env: { ...process.env, PORT: String(port), NODE_ENV: 'production', LOCAL_DEV_DASHBOARD_CONFIG: config, COMMONROOM_STATE_PATH: statePath }, stdio: 'ignore' });
+  const base = `http://127.0.0.1:${port}`;
+  const get = async route => (await (await fetch(`${base}${route}?project=review-items`)).json());
+  const post = async (route, body) => { const response = await fetch(`${base}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project: 'review-items', ...body }) }); return { status: response.status, data: await response.json() }; };
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try { ready = (await fetch(`${base}/api/projects`)).ok; if (ready) break; } catch {}
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.ok(ready, 'server started');
+    assert.deepEqual((await get('/api/review')).pending.map(item => item.id), ['a1', 'a2', 'b1']);
+    assert.equal((await post('/api/review/items', { eventIds: ['a1'] })).status, 409);
+    assert.equal((await post('/api/review/items', { eventIds: ['a1', 'a2'] })).status, 201);
+    assert.deepEqual((await get('/api/review')).pending.map(item => item.id), ['b1']);
+    assert.deepEqual((await (await fetch(`${base}/api/review/diff?project=review-items&path=a.ts`)).json()).hunks, []);
+    assert.equal((await post('/api/review/items', { eventIds: ['a1'] })).status, 409);
+    await fs.writeFile(path.join(project, 'a.ts'), 'a3\n');
+    await get('/api/tree');
+    const pending = (await get('/api/review')).pending;
+    assert.deepEqual(pending.map(item => item.path), ['b.ts', 'a.ts']);
+    const diff = await (await fetch(`${base}/api/review/diff?project=review-items&path=a.ts`)).json();
+    assert.deepEqual(diff.hunks[0].removed, ['a2']);
+    assert.equal((await post('/api/review/items', { eventIds: pending.map(item => item.id) })).status, 201);
+    assert.equal((await get('/api/review')).pendingCount, 0);
+  } finally {
+    child.kill();
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
