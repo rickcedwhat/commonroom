@@ -34,8 +34,28 @@ test('consecutive saves form one activity and preserve original hash', () => {
   assert.equal(events[0].afterHash, digest('c'));
 });
 
+test('merged edits retain the full changed line range', () => {
+  const events = [];
+  const base = { projectId: 'p', path: 'src/a.ts', actor: 'Agent', source: 'agent', sessionId: 's' };
+  recordEdit(events, { ...base, beforeHash: 'a', afterHash: 'b', startLine: 8, endLine: 9 }, 1000);
+  recordEdit(events, { ...base, beforeHash: 'b', afterHash: 'c', startLine: 3, endLine: 4 }, 2000);
+  assert.deepEqual([events[0].startLine, events[0].endLine], [3, 9]);
+});
+
 test('changed line range reports the edited region', () => {
-  assert.deepEqual(changedLines('a\nb\nc', 'a\nB\nc'), { startLine: 2, endLine: 2 });
+  assert.deepEqual(changedLines('a\nb\nc', 'a\nB\nc'), { startLine: 2, endLine: 2, oldEndLine: 2, newEndLine: 2 });
+});
+
+test('merged range follows earlier lines after an insertion above them', () => {
+  const before = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n');
+  const first = before.replace('line 8', 'changed line 8');
+  const second = `new one\nnew two\n${first}`;
+  const events = [];
+  const base = { projectId: 'p', path: 'a.ts', actor: 'Agent', source: 'agent', sessionId: 's' };
+  recordEdit(events, { ...base, beforeHash: digest(before), afterHash: digest(first), ...changedLines(before, first) }, 1000);
+  recordEdit(events, { ...base, beforeHash: digest(first), afterHash: digest(second), ...changedLines(first, second) }, 2000);
+  assert.equal(events[0].startLine, 1);
+  assert.equal(events[0].endLine, 10);
 });
 
 test('review queue includes agent and unknown changes, excluding UI edits', () => {
@@ -58,6 +78,7 @@ test('first read is a baseline; a discovered new path is a creation', async () =
     await store.observe('p', 'existing.ts', 'changed');
     await store.observe('p', 'new.ts', 'new', 'Unknown', null, true);
     assert.deepEqual(store.state.events.map(e => e.changeType), ['edit', 'create']);
+    assert.deepEqual(store.state.events.map(e => e.startLine), [1, 1]);
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });
 
