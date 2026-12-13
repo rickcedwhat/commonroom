@@ -43,7 +43,19 @@ test('merged edits retain the full changed line range', () => {
 });
 
 test('changed line range reports the edited region', () => {
-  assert.deepEqual(changedLines('a\nb\nc', 'a\nB\nc'), { startLine: 2, endLine: 2 });
+  assert.deepEqual(changedLines('a\nb\nc', 'a\nB\nc'), { startLine: 2, endLine: 2, oldEndLine: 2, newEndLine: 2 });
+});
+
+test('merged range follows earlier lines after an insertion above them', () => {
+  const before = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n');
+  const first = before.replace('line 8', 'changed line 8');
+  const second = `new one\nnew two\n${first}`;
+  const events = [];
+  const base = { projectId: 'p', path: 'a.ts', actor: 'Agent', source: 'agent', sessionId: 's' };
+  recordEdit(events, { ...base, beforeHash: digest(before), afterHash: digest(first), ...changedLines(before, first) }, 1000);
+  recordEdit(events, { ...base, beforeHash: digest(first), afterHash: digest(second), ...changedLines(first, second) }, 2000);
+  assert.equal(events[0].startLine, 1);
+  assert.equal(events[0].endLine, 10);
 });
 
 test('review queue includes agent and unknown changes, excluding UI edits', () => {

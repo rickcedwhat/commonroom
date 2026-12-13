@@ -183,7 +183,7 @@ async function projectTree(project) {
   return visible(nodes);
 }
 async function projectActivity(project) {
-  const events = store.state.events.filter(event => event.projectId === project.id);
+  const events = store.state.events.filter(event => event.projectId === project.id).map(event => ({ ...event }));
   const summaries = store.state.summaries.filter(summary => summary.projectId === project.id);
   const checkpoint = store.state.checkpoints[project.id] || null;
   const reviewedIds = [...(store.state.reviewedEvents?.[project.id] || [])];
@@ -193,15 +193,16 @@ async function projectActivity(project) {
   ]);
   const visibleEvents = events.filter(event => !event.path || !excludedQueries.has(queryPath(event)));
   const visibleIds = new Set(visibleEvents.map(event => event.id));
+  const eventsById = new Map(visibleEvents.map(event => [event.id, event]));
   const visibleSummaries = summaries.map(summary => {
     const eventIds = summary.eventIds?.filter(id => visibleIds.has(id)) || [];
-    const includedEvents = visibleEvents.filter(event => eventIds.includes(event.id));
+    const includedEvents = eventIds.map(id => eventsById.get(id)).filter(Boolean);
     const includedPaths = new Set(includedEvents.map(event => event.path));
     const paths = (summary.paths || (summary.path ? [summary.path] : [])).filter(relative => includedPaths.has(relative));
     const firstEvent = includedEvents[0];
-    return { ...summary, paths, path: firstEvent?.path || paths[0], startLine: firstEvent?.startLine, eventIds };
+    return { ...summary, paths, path: firstEvent?.path || paths[0], startLine: firstEvent?.startLine, eventIds, events: includedEvents };
   }).filter(summary => summary.eventIds.length);
-  return { events: visibleEvents, summaries: visibleSummaries, checkpoint, reviewedIds };
+  return { events: visibleEvents, summaries: visibleSummaries, checkpoint, reviewedIds, allEventIds: events.map(event => event.id) };
 }
 async function scanProject(project, nodes) {
   const files = [];
@@ -371,8 +372,9 @@ async function api(req, res, url) {
     const relative = url.searchParams.get('path');
     const content = await readText(await safeFile(project, relative));
     const currentHash = digest(content);
-    const events = store.state.events.filter(event => event.projectId === projectId);
-    const pending = pendingReviewEvents(events, store.state.checkpoints[projectId]?.id, store.state.reviewedEvents?.[projectId]).filter(event => event.path === relative);
+    const activity = await projectActivity(project);
+    const events = activity.events;
+    const pending = pendingReviewEvents(events, activity.checkpoint?.id, activity.reviewedIds).filter(event => event.path === relative);
     const base = store.state.reviewBases?.[projectId]?.[relative];
     const actors = [...new Set(pending.map(event => event.actor))];
     const firstPendingIndex = events.findIndex(event => event.id === pending[0]?.id);
@@ -387,13 +389,19 @@ async function api(req, res, url) {
     return json(res, 201, { checkpoint });
   }
   if (route === '/api/review/items' && req.method === 'POST') {
-    const data = await body(req); await projectFor(data.project);
+    const data = await body(req); const project = await projectFor(data.project);
     if (!Array.isArray(data.eventIds) || !data.eventIds.length || data.eventIds.length > 10_000 || data.eventIds.some(id => typeof id !== 'string') || new Set(data.eventIds).size !== data.eventIds.length) fail(400, 'Valid event IDs required');
+    if (!data.versions || typeof data.versions !== 'object' || Array.isArray(data.versions) || data.eventIds.some(id => typeof data.versions[id] !== 'string')) fail(400, 'Event versions required');
+    const activity = await projectActivity(project);
+    const visibleIds = new Set(activity.events.map(event => event.id));
     const result = await store.updateAtomic(state => {
-      const pending = pendingReviewEvents(state.events.filter(event => event.projectId === data.project), state.checkpoints[data.project]?.id, state.reviewedEvents?.[data.project]);
+      const projectEvents = state.events.filter(event => event.projectId === data.project);
+      if (projectEvents.length !== activity.allEventIds.length || projectEvents.some((event, index) => event.id !== activity.allEventIds[index])) fail(409, 'Review queue changed; refresh and try again');
+      const pending = pendingReviewEvents(projectEvents.filter(event => visibleIds.has(event.id)), state.checkpoints[data.project]?.id, state.reviewedEvents?.[data.project]);
       const selectedIds = new Set(data.eventIds);
       const selected = pending.filter(event => selectedIds.has(event.id));
       if (selected.length !== data.eventIds.length) fail(409, 'Review queue changed; refresh and try again');
+      if (selected.some(event => event.afterHash !== data.versions[event.id])) fail(409, 'A reviewed file changed; refresh and try again');
       const paths = [...new Set(selected.map(event => event.path).filter(Boolean))];
       for (const relative of paths) {
         if (pending.some(event => event.path === relative && !selectedIds.has(event.id))) fail(409, 'Review the remaining changes in this file together');

@@ -231,11 +231,12 @@ function eventSummary(event) {
 function eventCard(event, section) {
   const pending = section === 'review';
   const reviewButton = path => {
-    const ids = state.pending.filter(item => item.path === path).map(item => item.id);
-    return pending && ids.length ? `<button class="activity-review-item" data-action="review-file" data-review-ids="${escapeHtml(ids.join(','))}" title="Mark all current changes in ${escapeHtml(path)} reviewed" aria-label="Mark all current changes in ${escapeHtml(path)} reviewed">✓</button>` : '';
+    const items = state.pending.filter(item => item.path === path);
+    const versions = Object.fromEntries(items.map(item => [item.id, item.afterHash]));
+    return pending && items.length ? `<button class="activity-review-item" data-action="review-file" data-review-ids="${escapeHtml(items.map(item => item.id).join(','))}" data-review-versions="${escapeHtml(JSON.stringify(versions))}" title="Mark all current changes in ${escapeHtml(path)} reviewed" aria-label="Mark all current changes in ${escapeHtml(path)} reviewed">✓</button>` : '';
   };
   if (event.kind === 'summary') {
-    const source = pending ? state.pending : state.events;
+    const source = pending ? state.pending : event.events || state.events;
     const included = source.filter(item => event.eventIds.includes(item.id));
     const files = new Map();
     for (const item of included) {
@@ -243,7 +244,8 @@ function eventCard(event, section) {
       if (!files.has(item.path)) files.set(item.path, []);
       files.get(item.path).push(item);
     }
-    const expanded = expandedActivity.has(event.id);
+    const expansionKey = `${section}:${event.id}`;
+    const expanded = expandedActivity.has(expansionKey);
     const rows = [...files].map(([file, changes]) => {
       const first = changes.find(item => item.changeType !== 'delete') || changes[0];
       const directory = first.entryType === 'directory' || first.changeType === 'directory';
@@ -251,7 +253,7 @@ function eventCard(event, section) {
       const location = first.startLine ? ` · line ${first.startLine}` : '';
       return `<div class="activity-file-row"><button class="activity-file-link" data-activity-path="${escapeHtml(file)}" data-activity-line="${first.startLine || 1}" data-activity-end="${first.endLine || first.startLine || 1}" data-activity-directory="${directory ? 'true' : ''}" data-activity-missing="${missing ? 'true' : ''}"><span>${escapeHtml(file)}</span><small>${changes.length} ${changes.length === 1 ? 'change' : 'changes'}${location}</small></button>${reviewButton(file)}</div>`;
     }).join('');
-    return `<div class="event-row activity-summary" data-event-id="${escapeHtml(event.id)}" data-section="${section}"><button id="activity-summary-${escapeHtml(event.id)}" class="event-card" data-summary-toggle="${escapeHtml(event.id)}" aria-expanded="${expanded}"><span class="event-glyph agent"></span><span class="event-copy"><strong>${escapeHtml(event.title)}</strong><span class="event-description">${escapeHtml(event.description)} · ${files.size} ${files.size === 1 ? 'file' : 'files'}</span><small>Agent summary · ${escapeHtml(event.actor)} · ${stamp(event.createdAt)}</small></span><span class="activity-chevron" aria-hidden="true">${expanded ? '▾' : '▸'}</span></button>${expanded ? `<div class="activity-summary-files">${rows || '<span class="activity-missing">No file details available</span>'}</div>` : ''}</div>`;
+    return `<div class="event-row activity-summary" data-event-id="${escapeHtml(event.id)}" data-section="${section}"><button id="activity-summary-${section}-${escapeHtml(event.id)}" class="event-card" data-summary-toggle="${escapeHtml(expansionKey)}" aria-expanded="${expanded}"><span class="event-glyph agent"></span><span class="event-copy"><strong>${escapeHtml(event.title)}</strong><span class="event-description">${escapeHtml(event.description)} · ${files.size} ${files.size === 1 ? 'file' : 'files'}</span><small>Agent summary · ${escapeHtml(event.actor)} · ${stamp(event.createdAt)}</small></span><span class="activity-chevron" aria-hidden="true">${expanded ? '▾' : '▸'}</span></button>${expanded ? `<div class="activity-summary-files">${rows || '<span class="activity-missing">No file details available</span>'}</div>` : ''}</div>`;
   }
   const directory = event.entryType === 'directory' || event.changeType === 'directory';
   const available = event.changeType !== 'delete';
@@ -303,7 +305,7 @@ function renderPanel() {
   panel.classList.toggle('activity-layout', state.panel === 'activity');
   const focusedButton = panel.contains(document.activeElement) ? document.activeElement.closest('button') : null;
   const focusedRow = focusedButton?.closest('.event-row');
-  const focusKey = focusedButton ? { id: focusedButton.id, eventId: focusedRow?.dataset.eventId, section: focusedRow?.dataset.section, action: focusedButton.dataset.action, reviewIds: focusedButton.dataset.reviewIds, thread: focusedButton.dataset.thread } : null;
+  const focusKey = focusedButton ? { id: focusedButton.id, eventId: focusedRow?.dataset.eventId, section: focusedRow?.dataset.section, action: focusedButton.dataset.action, reviewIds: focusedButton.dataset.reviewIds, activityPath: focusedButton.dataset.activityPath, thread: focusedButton.dataset.thread } : null;
   if (state.panel === 'activity') {
     const recent = pendingEvents();
     const visible = visibleEvents(recent);
@@ -322,7 +324,7 @@ function renderPanel() {
   if (focusKey?.id) panel.querySelector(`#${focusKey.id}`)?.focus({ preventScroll: true });
   else if (focusKey?.eventId) {
     const row = [...panel.querySelectorAll('.event-row')].find(el => el.dataset.eventId === focusKey.eventId && el.dataset.section === focusKey.section);
-    const button = focusKey.reviewIds ? [...(row?.querySelectorAll('[data-review-ids]') || [])].find(el => el.dataset.reviewIds === focusKey.reviewIds) : row?.querySelector(`[data-action="${focusKey.action}"]`);
+    const button = focusKey.reviewIds ? [...(row?.querySelectorAll('[data-review-ids]') || [])].find(el => el.dataset.reviewIds === focusKey.reviewIds) : focusKey.activityPath ? [...(row?.querySelectorAll('[data-activity-path]') || [])].find(el => el.dataset.activityPath === focusKey.activityPath) : row?.querySelector(`[data-action="${focusKey.action}"]`);
     button?.focus({ preventScroll: true });
   }
   else if (focusKey?.thread) [...panel.querySelectorAll('[data-thread]')].find(el => el.dataset.thread === focusKey.thread)?.focus({ preventScroll: true });
@@ -366,8 +368,10 @@ async function openActivityLocation(path, line, endLine, directory, missing) {
     folder.open = true; rememberFolder(path, true); folder.scrollIntoView({ block: 'nearest' });
     return;
   }
+  const projectId = state.project;
+  const nextRequestId = state.openRequestId + 1;
   await openFile(path, line);
-  if (state.file === path && activeTab()?.model) highlightActivityRange(line, endLine);
+  if (state.project === projectId && state.openRequestId === nextRequestId && state.file === path && activeTab()?.model === editor.getModel()) highlightActivityRange(line, endLine);
 }
 let reviewObservers = [];
 const reviewExpanded = new Set();
@@ -773,7 +777,7 @@ $('#panel-content').addEventListener('click', async e => {
   if (target.id === 'mark-reviewed') { await api('/api/review', { method: 'POST', body: JSON.stringify({ project: state.project }) }); await refreshSide(); return; }
   if (target.dataset.reviewIds) {
     target.disabled = true;
-    try { await api('/api/review/items', { method: 'POST', body: JSON.stringify({ project: state.project, eventIds: target.dataset.reviewIds.split(',') }) }); await refreshSide(); }
+    try { await api('/api/review/items', { method: 'POST', body: JSON.stringify({ project: state.project, eventIds: target.dataset.reviewIds.split(','), versions: JSON.parse(target.dataset.reviewVersions) }) }); await refreshSide(); }
     catch (error) { notice(error.message, 'error'); target.disabled = false; await refreshSide(); }
     return;
   }
