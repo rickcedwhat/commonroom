@@ -350,6 +350,7 @@ let decorations = [];
 let hoverLine = 0;
 let reviewDecorations = [];
 let reviewZones = [];
+let reviewShownModel = null;
 let activityNavDecorations = [];
 function highlightActivityRange(line, endLine = line) {
   const model = editor.getModel();
@@ -396,8 +397,17 @@ function renderDecorations() {
   decorations = editor.deltaDecorations(decorations, markers);
 }
 function renderReviewDecorations() {
-  const diff = state.reviewDiff?.path === state.file && state.reviewDiff.currentHash === activeTab()?.hash && editor.getModel()?.getValue() === activeTab()?.savedContent ? state.reviewDiff : null;
   const model = editor.getModel();
+  const tab = activeTab();
+  const diffForFile = state.reviewDiff?.path === state.file ? state.reviewDiff : null;
+  const stale = diffForFile && (diffForFile.currentHash !== tab?.hash || model?.getValue() !== tab?.savedContent);
+  if (stale && reviewShownModel === model && (reviewDecorations.length || reviewZones.length)) {
+    $('#editor').classList.add('review-pending');
+    $('#review-status').textContent = 'Review highlights updating…';
+    return;
+  }
+  $('#editor').classList.remove('review-pending');
+  const diff = !stale ? diffForFile : null;
   const markers = [];
   if (diff?.available && model) {
     for (const hunk of diff.hunks) {
@@ -408,6 +418,7 @@ function renderReviewDecorations() {
     }
   }
   reviewDecorations = editor.deltaDecorations(reviewDecorations, markers);
+  reviewShownModel = model;
   for (const observer of reviewObservers) observer.disconnect();
   reviewObservers = [];
   editor.changeViewZones(accessor => {
