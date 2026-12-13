@@ -439,7 +439,7 @@ function renderReviewDecorations() {
     if (!diff?.available || !model) return;
     for (const hunk of diff.hunks) {
       if (!hunk.removed.length) continue;
-      const key = `${hunk.oldStart}:${hunk.newStart}`;
+      const key = String(hunk.oldStart);
       const expanded = reviewExpanded.has(key);
       const node = document.createElement('div'); node.className = 'review-removed-zone';
       const button = document.createElement('button'); button.type = 'button'; button.className = 'review-removed-toggle';
