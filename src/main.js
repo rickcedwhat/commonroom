@@ -698,9 +698,13 @@ function scheduleSave() { clearTimeout(state.saveTimer); $('#save-state').textCo
 editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []); renderReviewDecorations(); scheduleSave(); } });
 editor.onDidChangeCursorPosition(e => { $('#cursor-position').textContent = `Line ${e.position.lineNumber}, Column ${e.position.column}`; const tab = activeTab(); if (tab) tab.position = e.position; });
 async function openThread(thread) {
+  if (thread.projectId !== state.project) return;
   state.anchor = null;
-  const request = state.openRequestId + 1;
-  if (!thread.anchor.uncertain) {
+  if (thread.anchor.uncertain) {
+    // No file to open, but this selection still supersedes pending navigation.
+    state.openRequestId++;
+  } else {
+    const request = state.openRequestId + 1;
     await openFile(thread.path, thread.anchor.line);
     if (request !== state.openRequestId || state.project !== thread.projectId) return;
   }
