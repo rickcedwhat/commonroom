@@ -56,3 +56,14 @@ test('a human follow-up is not an agent answer and resolution wins over replies'
   thread.status = 'resolved';
   assert.equal(threadStatus(thread), 'Resolved');
 });
+
+test('agent questions need attention until a human replies or resolves', () => {
+  const thread = { status: 'open', messages: [{ source: 'agent' }] };
+  assert.equal(threadStatus(thread), 'Needs you');
+  thread.messages.push({ source: 'ui' });
+  assert.equal(threadStatus(thread), 'Answered');
+  thread.messages.push({ source: 'agent' });
+  assert.equal(threadStatus(thread), 'Needs you');
+  thread.status = 'resolved';
+  assert.equal(threadStatus(thread), 'Resolved');
+});

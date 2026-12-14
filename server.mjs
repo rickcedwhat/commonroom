@@ -467,13 +467,34 @@ async function api(req, res, url) {
     await store.update(state => { (state.contexts[data.project] ||= []).push(note); state.events.push({ id: randomUUID(), kind: 'context', projectId: data.project, actor: note.author, createdAt: note.createdAt }); });
     return json(res, 201, { note });
   }
-  if (route === '/api/threads' && req.method === 'POST') {
-    const data = await body(req); const project = await projectFor(data.project);
-    if (!data.path || !data.text?.trim() || data.text.length > 10_000) fail(400, 'A file and comment are required');
+  if (['/api/threads', '/api/agent/threads'].includes(route) && req.method === 'POST') {
+    const data = await body(req);
+    const agentRequest = route === '/api/agent/threads';
+    function sessionFor(state) {
+      if (!agentRequest) return null;
+      const session = state.sessions.find(s => s.id === data.sessionId && !s.endedAt);
+      if (!session || (data.project !== undefined && data.project !== session.projectId)) fail(403, 'Active session for this project required');
+      return session;
+    }
+    const project = await projectFor(sessionFor(store.state)?.projectId ?? data.project);
+    if (agentRequest && !data.anchor?.revision) fail(400, 'Read the file and supply its revision');
+    if (typeof data.path !== 'string' || !data.path || data.path.split('/').includes('.') ||
+        typeof data.text !== 'string' || !data.text.trim() || data.text.length > 10_000) fail(400, 'A file and comment are required');
     return withProjectLock(project.id, async () => {
       const anchor = await checkedAnchor(project, data);
-      const thread = { id: randomUUID(), projectId: data.project, path: data.path, anchor, status: 'open', createdAt: new Date().toISOString(), messages: [{ id: randomUUID(), author: 'Cedrick', text: data.text.trim(), createdAt: new Date().toISOString() }] };
-      await store.update(state => { state.threads.push(thread); state.events.push({ id: randomUUID(), kind: 'thread', projectId: data.project, path: data.path, actor: 'Cedrick', threadId: thread.id, createdAt: thread.createdAt }); });
+      const thread = await store.update(state => {
+        // A session may end while waiting for the project or state lock.
+        const session = sessionFor(state);
+        const actor = session?.agent ?? 'Cedrick';
+        const createdAt = new Date().toISOString();
+        const message = { id: randomUUID(), source: session ? 'agent' : 'ui', author: actor, text: data.text.trim(), createdAt,
+          ...(session?.chatId ? { chatId: session.chatId } : {}) };
+        const thread = { id: randomUUID(), projectId: project.id, path: data.path, anchor, status: 'open', createdAt, messages: [message] };
+        state.threads.push(thread);
+        state.events.push({ id: randomUUID(), kind: 'thread', projectId: project.id, path: data.path, actor,
+          ...(session ? { sessionId: session.id } : {}), threadId: thread.id, createdAt });
+        return thread;
+      });
       return json(res, 201, { thread });
     });
   }
@@ -568,7 +589,7 @@ async function api(req, res, url) {
   }
   if (route === '/api/agent/context' && req.method === 'GET') {
     const activity = await projectActivity(await projectFor(projectId));
-    return json(res, 200, { openThreads: store.state.threads.filter(t => t.projectId === projectId && t.status === 'open'), recentEvents: activity.events.slice(-30), contextNotes: store.state.contexts[projectId] || [], api: { startSession: 'POST /api/agent/session', reportChange: 'POST /api/agent/change', reply: 'POST /api/threads/:id/reply', addContext: 'POST /api/context' } });
+    return json(res, 200, { openThreads: store.state.threads.filter(t => t.projectId === projectId && t.status === 'open'), recentEvents: activity.events.slice(-30), contextNotes: store.state.contexts[projectId] || [], api: { createThread: 'POST /api/agent/threads', startSession: 'POST /api/agent/session', reportChange: 'POST /api/agent/change', reply: 'POST /api/threads/:id/reply', addContext: 'POST /api/context' } });
   }
   if (route === '/api/agent/activity-summary' && req.method === 'POST') {
     const data = await body(req);
