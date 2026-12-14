@@ -1,3 +1,4 @@
+import { installTabMenu } from './tabs.js';
 import { draftStore } from './drafts.js';
 import { recoveryDialog } from './recovery.js';
 import { isAgentReply, threadStatus } from './threads.js';
@@ -164,7 +165,7 @@ function renderProjects() {
 const tabStorageKey = () => `commonroom-tabs:${state.project}`;
 function activeTab() { return state.tabs.find(tab => tab.path === state.file); }
 function persistTabs() {
-  storageSet(tabStorageKey(), JSON.stringify({ paths: state.tabs.map(tab => tab.path), active: state.file, positions: Object.fromEntries(state.tabs.filter(tab => tab.position).map(tab => [tab.path, tab.position])) }));
+  storageSet(tabStorageKey(), JSON.stringify({ paths: state.tabs.map(tab => tab.path), pinned: state.tabs.filter(tab => tab.pinned).map(tab => tab.path), active: state.file, positions: Object.fromEntries(state.tabs.filter(tab => tab.position).map(tab => [tab.path, tab.position])) }));
 }
 const owner = crypto.randomUUID();
 const lockName = 'commonroom-draft:' + owner + ':';
@@ -281,7 +282,7 @@ function renderTabs() {
   $('#file-tabs').innerHTML = state.tabs.map(tab => {
     const dirty = tab.model && tab.model.getValue() !== tab.savedContent;
     const status = tab.conflict ? 'Conflict' : dirty ? 'Unsaved' : '';
-    return `<div class="file-tab ${tab.path === state.file ? 'active' : ''} ${tab.conflict ? 'conflict' : ''}" role="presentation"><button type="button" role="tab" aria-selected="${tab.path === state.file}" data-tab="${escapeHtml(tab.path)}" title="${escapeHtml(tab.path)}">${isImageFile(tab.path) ? '<span class="media-tab-icon" aria-hidden="true">▧</span>' : ''}<span class="file-tab-name">${escapeHtml(tab.path.split('/').at(-1))}</span>${status ? `<span class="tab-indicator" title="${status}" aria-label="${status}"></span>` : ''}</button><button type="button" class="tab-close" data-close-tab="${escapeHtml(tab.path)}" aria-label="Close ${escapeHtml(tab.path)}" title="Close ${escapeHtml(tab.path)}">×</button></div>`;
+    return `<div class="file-tab ${tab.path === state.file ? 'active' : ''} ${tab.conflict ? 'conflict' : ''}" role="presentation"><button type="button" role="tab" aria-haspopup="menu" aria-selected="${tab.path === state.file}" data-tab="${escapeHtml(tab.path)}" title="${escapeHtml(tab.path)}">${tab.pinned ? '<svg class="pin" viewBox="0 0 16 16" role="img" aria-label="Pinned"><path d="M5 1h6v2l-1 1v4l3 2v1H8.6L8 16l-.6-5H3v-1l3-2V4L5 3z"/></svg>' : ''}${isImageFile(tab.path) ? '<span class="media-tab-icon" aria-hidden="true">▧</span>' : ''}<span class="file-tab-name">${escapeHtml(tab.path.split('/').at(-1))}</span>${status ? `<span class="tab-indicator" title="${status}" aria-label="${status}"></span>` : ''}</button><button type="button" class="tab-close" data-close-tab="${escapeHtml(tab.path)}" aria-label="Close ${escapeHtml(tab.path)}" title="Close ${escapeHtml(tab.path)}">×</button></div>`;
   }).join('');
   $('#file-tabs').querySelector('.file-tab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 }
@@ -1059,6 +1060,10 @@ $('#file-tree').addEventListener('click', e => {
   const file = e.target.closest('[data-file]')?.dataset.file;
   if (file) { $('.explorer').classList.remove('mobile-open'); openFile(file); }
 });
+installTabMenu($('#file-tabs'), {
+  tabs: () => state.tabs, active: activeTab, close: closeTab,
+  changed() { persistTabs(); renderTabs(); },
+});
 $('#file-tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]')?.dataset.closeTab; if (close) { closeTab(close); return; } const file = e.target.closest('[data-tab]')?.dataset.tab; if (file) openFile(file); });
 $('#files-toggle').onclick = () => $('.explorer').classList.toggle('mobile-open');
 $('.panel-tabs').addEventListener('click', e => { const panel = e.target.closest('[data-panel]')?.dataset.panel; if (panel) { state.activeThread = null; if (panel === 'threads') { state.threadsScope = 'file'; state.threadFilter = 'all'; } showPanel(panel); updateUrl(); } });
@@ -1150,7 +1155,7 @@ async function loadProject() {
     let stored = {};
     const storedRaw = storageGet(tabStorageKey());
     try { stored = JSON.parse(storedRaw || '{}'); } catch {}
-    state.tabs = (Array.isArray(stored.paths) ? stored.paths : []).filter(file => available.has(file)).map(file => ({ path: file, position: stored.positions?.[file] || null }));
+    state.tabs = (Array.isArray(stored.paths) ? stored.paths : []).filter(file => available.has(file)).map(file => ({ path: file, pinned: Array.isArray(stored.pinned) && stored.pinned.includes(file), position: stored.positions?.[file] || null }));
     if (state.file && !available.has(state.file)) state.file = '';
     if (!state.file) state.file = available.has(stored.active) ? stored.active : state.tabs[0]?.path || '';
     renderTabs();
