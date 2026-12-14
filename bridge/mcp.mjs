@@ -25,7 +25,7 @@ register('commonroom_read_file', 'Read a project-relative text file before editi
   project: z.string().min(1), path: z.string().min(1),
 }, args => request('/api/file?' + new URLSearchParams(args)), true);
 
-register('commonroom_create_thread', 'Ask the human a question at a line, range or unique declaration. Use the hash from commonroom_read_file as revision.', {
+register('commonroom_create_thread', 'Ask the human a question at a line, range or unique declaration. Immediately before asking, call commonroom_read_file again. Choose the anchor from its content and use its hash as revision.', {
   sessionId: z.string().min(1), project: z.string().optional(), path: z.string().min(1),
   text: z.string().trim().min(1).max(10000), revision: z.string().min(1),
   anchor: z.discriminatedUnion('kind', [
@@ -36,7 +36,7 @@ register('commonroom_create_thread', 'Ask the human a question at a line, range 
 }, async ({ revision, anchor, ...args }) => {
   const { thread } = await request('/api/agent/threads', 'POST', { ...args, anchor: { ...anchor, revision } });
   const url = new URL(origin);
-  url.search = new URLSearchParams({ project: thread.projectId, file: thread.path, line: thread.anchor.line, thread: thread.id });
+  url.search = new URLSearchParams({ project: thread.projectId, file: thread.path, thread: thread.id });
   return { threadId: thread.id, url: url.href, thread };
 });
 

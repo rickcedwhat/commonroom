@@ -1099,7 +1099,8 @@ $('#panel-content').addEventListener('click', async e => {
       `Run npm run bridge from Commonroom. For ${directory} use project ${JSON.stringify(state.project)}. ` +
       'Call commonroom_read_file(project, path) before editing, then commonroom_start_session(project, agent). ' +
       'Edit locally, call commonroom_report_change(sessionId, path) for each edit and commonroom_summarize_edits for related changes. ' +
-      'For a decision, call commonroom_create_thread with sessionId, path, text, revision from the latest read hash and anchor {kind:"line",line:1} at the relevant line. ' +
+      'For a decision, call commonroom_read_file(project, path) again immediately before commonroom_create_thread. ' +
+      'Choose the anchor from that response’s content and use its hash as revision. Pass sessionId, path, text, revision and anchor to commonroom_create_thread. ' +
       'Check commonroom_context for replies. Finish with commonroom_end_session(sessionId).';
     try { await navigator.clipboard.writeText(instructions); notice('Agent instructions copied.'); } catch { notice('Could not copy instructions.', 'error'); }
     return;

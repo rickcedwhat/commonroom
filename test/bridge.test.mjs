@@ -73,7 +73,7 @@ test('MCP reads establish baselines and agent questions stay in their session pr
   assert.equal(thread.messages[0].source, 'agent');
   assert.equal(thread.messages[0].chatId, undefined);
   assert.equal(new URL(url).origin, origin);
-  assert.deepEqual(Object.fromEntries(new URL(url).searchParams), { project: 'one', file, line: '1', thread: threadId });
+  assert.deepEqual(Object.fromEntries(new URL(url).searchParams), { project: 'one', file, thread: threadId });
   assert.deepEqual((await context()).recentEvents.map(e => e.kind), ['thread']);
   assert.deepEqual((await call('context', { project: 'two' })).openThreads, []);
   const reply = await fetch(origin + '/api/threads/' + threadId + '/reply', {
@@ -93,6 +93,11 @@ test('MCP reads establish baselines and agent questions stay in their session pr
   assert.equal(edits[0].afterHash, after.hash);
   const diff = await (await fetch(origin + '/api/review/diff?' + new URLSearchParams(target))).json();
   assert.match(JSON.stringify(diff.hunks), /ready = true/);
+  assert.match(await call('create_thread', question, true), /File changed/);
+  const fresh = await call('read_file', target);
+  const line = fresh.content.split('\n').findIndex(text => text.includes('false')) + 1;
+  const decision = await call('create_thread', { ...question, revision: fresh.hash, anchor: { kind: 'line', line } });
+  assert.equal(decision.thread.anchor.snippet, 'const ready = false;');
   await call('end_session', { sessionId });
   await call('create_thread', { ...question, revision: after.hash }, true);
 });

@@ -46,7 +46,7 @@ The local JSON API and MCP bridge are the integration points for a Codex compani
 1. Call `commonroom_read_file({"project":"career-hub","path":"src/App.tsx"})` to get path, content and hash. Save the hash for revision checks.
 2. Call `commonroom_start_session({"project":"career-hub","agent":"Codex"})`. Include a chatId only if the client provides one.
 3. Edit the local file, then call `commonroom_report_change({"sessionId":"<session.id>","path":"src/App.tsx"})`. Repeat the read, edit and report sequence for each file.
-4. To ask for a decision, read the latest version and call `commonroom_create_thread({"sessionId":"<session.id>","path":"src/App.tsx","text":"Keep this default?","revision":"<hash>","anchor":{"kind":"line","line":5}})`. Other anchors are `{"kind":"range","line":5,"endLine":7}` and `{"kind":"symbol","symbol":"ready"}`. Lines are one-based and inclusive. The bridge returns threadId, url and thread. The IDE marks the question **Needs you**. Check `commonroom_context({"project":"career-hub"})` for human replies in openThreads.
+4. To ask for a decision, call `commonroom_read_file` again immediately before creating the thread. Choose the anchor from that response’s content and use its hash as revision in `commonroom_create_thread({"sessionId":"<session.id>","path":"src/App.tsx","text":"Keep this default?","revision":"<hash>","anchor":{"kind":"line","line":5}})`. Other anchors are `{"kind":"range","line":5,"endLine":7}` and `{"kind":"symbol","symbol":"ready"}`. Lines are one-based and inclusive. The bridge returns threadId, url and thread. The IDE marks the question **Needs you**. Check `commonroom_context({"project":"career-hub"})` for human replies in openThreads.
 5. Call `commonroom_end_session({"sessionId":"<session.id>"})` when finished.
 
 To attribute an agent edit reliably, read the file through Commonroom before editing it, start a session, then report each changed file. Reading it establishes the before revision. If a file changes without a report, Commonroom labels the observed change **Unknown**. It does not infer an author from a concurrently active session.
@@ -54,7 +54,7 @@ To attribute an agent edit reliably, read the file through Commonroom before edi
 A card or chat link can target a specific place in the IDE:
 
 ```text
-http://127.0.0.1:4011/?project=career-hub&file=src%2FApp.tsx&line=42&thread=<thread-id>
+http://127.0.0.1:4011/?project=career-hub&file=src%2FApp.tsx&thread=<thread-id>
 ```
 
 The current UI handles `project`, `file`, and `thread`; line navigation is available from activity cards. A Codex plugin can use these links for answer and change summary cards.
