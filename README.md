@@ -47,8 +47,12 @@ A card or chat link can target a specific place in the IDE:
 http://127.0.0.1:4011/?project=career-hub&file=src%2FApp.tsx&line=42&thread=<thread-id>
 ```
 
-The current UI handles `project`, `file`, and `thread`; line navigation is available from activity cards. A Codex plugin can use these links for answer and change summary cards.
+### Chat replies
+
+When asked to answer a thread, call `commonroom_reply` with threadId, sessionId and text. The result includes the saved thread, its URL and a compact MCP Apps card with the original question, project and file location. Clicking the card asks the chat host to open Commonroom. The IDE follows the current anchor by thread ID. Uncertain anchors omit the line.
+
+In clients without card support, include the returned plain URL alongside the answer. Use the read-only `commonroom_link` tool to share an existing thread without posting. No chat ID is required. Set `COMMONROOM_URL` on the bridge for a custom local port.
 
 ## Current scope
 
-State lives in ignored `.commonroom/state.json`, while source files remain in their original repositories. The app reads and writes existing text files up to 1 MB. Symbol anchors follow a declaration when it has one unambiguous match in the file; uncertain anchors are flagged in stored state. Project scans observe external text changes and new paths; agent reports can attribute matching observations. Review baselines and current file snapshots are stored locally so removed text can be shown later. Agent summaries replace grouped raw edits in the activity view without deleting those edit records. Codex companion cards that invoke the MCP bridge remain future work.
+State lives in ignored `.commonroom/state.json`, while source files remain in their original repositories. The app reads and writes existing text files up to 1 MB. Symbol anchors follow a declaration when it has one unambiguous match in the file; uncertain anchors are flagged in stored state. Project scans observe external text changes and new paths; agent reports can attribute matching observations. Review baselines and current file snapshots are stored locally so removed text can be shown later. Agent summaries replace grouped raw edits in the activity view without deleting those edit records.
