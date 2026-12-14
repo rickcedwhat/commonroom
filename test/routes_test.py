@@ -66,7 +66,9 @@ class RouteTests(unittest.TestCase):
                 self.assertEqual(diff["actors"], ["Unknown"])
                 self.assertEqual(diff["hunks"][0]["removed"], ["const oldLine = true;"])
                 self.assertEqual(diff["hunks"][0]["newLines"], 1)
-                request = urllib.request.Request(base + "/api/review", data=b'{"project":"scan-test"}', headers={"Content-Type": "application/json"}, method="POST")
+                pending = get("/api/review?project=scan-test")["pending"]
+                payload = {"project": "scan-test", "versions": {e["id"]: e["afterHash"] for e in pending}}
+                request = urllib.request.Request(base + "/api/review", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST")
                 with urllib.request.urlopen(request, timeout=20):
                     pass
                 self.assertEqual(get("/api/review/diff?project=scan-test&path=review.ts")["hunks"], [])

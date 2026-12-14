@@ -396,9 +396,27 @@ async function api(req, res, url) {
     return json(res, 200, { path: relative, currentHash, available: pending.length === 0 || hunks !== null && typeof base === 'string', actors, includesUiEdits, hunks: hunks || [] });
   }
   if (route === '/api/review' && req.method === 'POST') {
-    const data = await body(req); await projectFor(data.project);
-    const checkpoint = { id: randomUUID(), projectId: data.project, kind: 'review', actor: 'Cedrick', createdAt: new Date().toISOString() };
-    await store.update(state => { state.events.push(checkpoint); state.checkpoints[data.project] = checkpoint; (state.reviewBases ||= {})[data.project] = {}; (state.reviewedEvents ||= {})[data.project] = []; });
+    const { project: projectId, versions } = await body(req);
+    const project = await projectFor(projectId);
+    if (!versions || typeof versions !== 'object' || Array.isArray(versions) ||
+        !Object.keys(versions).length || Object.values(versions).some(hash => typeof hash !== 'string')) {
+      fail(400, 'Refresh Commonroom to review the current changes.');
+    }
+    const checkpoint = await store.updateAtomic(async state => {
+      // Serialize visibility filtering and checkpoint creation with edits, including merges into existing events.
+      const activity = await projectActivity(project);
+      const pending = pendingReviewEvents(activity.events, activity.checkpoint?.id, activity.reviewedIds);
+      if (pending.length !== Object.keys(versions).length ||
+          pending.some(event => !Object.hasOwn(versions, event.id) || versions[event.id] !== event.afterHash)) {
+        fail(409, 'Activity changed. Check the updated list before marking all reviewed again.');
+      }
+      const review = { id: randomUUID(), projectId, kind: 'review', actor: 'Cedrick', createdAt: new Date().toISOString() };
+      state.events.push(review);
+      state.checkpoints[projectId] = review;
+      (state.reviewBases ||= {})[projectId] = {};
+      (state.reviewedEvents ||= {})[projectId] = [];
+      return review;
+    });
     return json(res, 201, { checkpoint });
   }
   if (route === '/api/review/items' && req.method === 'POST') {
@@ -462,37 +480,42 @@ async function api(req, res, url) {
   const threadRoute = route.match(/^\/api\/threads\/([^/]+)\/(reply|resolve|reopen|reattach)$/);
   if (threadRoute && req.method === 'POST') {
     const data = await body(req);
-    const thread = store.state.threads.find(t => t.id === threadRoute[1]);
-    if (!thread) fail(404, 'Thread not found');
+    const currentThread = state => {
+      const thread = state.threads.find(t => t.id === threadRoute[1]);
+      if (!thread) fail(404, 'Thread not found');
+      return thread;
+    };
     const action = threadRoute[2];
     if (action === 'reattach') {
-      if (thread.projectId !== data.project || !data.anchor?.revision) fail(400, 'Project and revision required');
+      if (currentThread(store.state).projectId !== data.project || !data.anchor?.revision) fail(400, 'Project and revision required');
       const project = await projectFor(data.project);
       return withProjectLock(project.id, async () => {
         const anchor = await checkedAnchor(project, data);
-        await store.update(state => {
-          const current = state.threads.find(t => t.id === thread.id);
+        const thread = await store.update(state => {
+          const current = currentThread(state);
           current.path = data.path;
           current.anchor = anchor;
+          return current;
         });
-        return json(res, 200, { thread: store.state.threads.find(t => t.id === thread.id) });
+        return json(res, 200, { thread });
       });
-    } else if (action === 'resolve' || action === 'reopen') {
-      await store.update(() => {
+    }
+    const thread = await store.update(state => {
+      const thread = currentThread(state);
+      if (action === 'resolve' || action === 'reopen') {
         thread.status = action === 'resolve' ? 'resolved' : 'open';
         if (action === 'resolve') thread.resolvedAt = new Date().toISOString();
         else delete thread.resolvedAt;
-      });
-    } else {
-      if (!data.text?.trim() || data.text.length > 10_000) fail(400, 'Reply text of up to 10,000 characters required');
-      const session = data.sessionId && store.state.sessions.find(s => s.id === data.sessionId && s.projectId === thread.projectId);
-      if (data.author === 'agent' && !session) fail(403, 'Active agent session required');
-      await store.update(state => {
+      } else {
+        if (!data.text?.trim() || data.text.length > 10_000) fail(400, 'Reply text of up to 10,000 characters required');
+        const session = data.sessionId && state.sessions.find(s => s.id === data.sessionId && s.projectId === thread.projectId && !s.endedAt);
+        if ((data.author === 'agent' || data.sessionId) && !session) fail(403, 'Active agent session required');
         if (thread.status === 'resolved') fail(409, 'Reopen this thread before replying');
         thread.messages.push({ id: randomUUID(), source: session ? 'agent' : 'ui', author: session?.agent || 'Cedrick', text: data.text.trim(), chatId: session?.chatId || null, createdAt: new Date().toISOString() });
         state.events.push({ id: randomUUID(), kind: 'reply', projectId: thread.projectId, path: thread.path, actor: session?.agent || 'Cedrick', threadId: thread.id, createdAt: new Date().toISOString() });
-      });
-    }
+      }
+      return thread;
+    });
     return json(res, 200, { thread });
   }
   if (route === '/api/agent/session' && req.method === 'POST') {
@@ -504,9 +527,12 @@ async function api(req, res, url) {
   }
   const endSession = route.match(/^\/api\/agent\/session\/([^/]+)\/end$/);
   if (endSession && req.method === 'POST') {
-    const session = store.state.sessions.find(s => s.id === endSession[1]);
-    if (!session) fail(404, 'Session not found');
-    await store.update(() => { session.endedAt = new Date().toISOString(); });
+    const session = await store.update(state => {
+      const current = state.sessions.find(s => s.id === endSession[1]);
+      if (!current) fail(404, 'Session not found');
+      current.endedAt = new Date().toISOString();
+      return current;
+    });
     return json(res, 200, { session });
   }
   if (route === '/api/agent/change' && req.method === 'POST') {

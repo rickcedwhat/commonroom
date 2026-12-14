@@ -920,7 +920,21 @@ $('#files-toggle').onclick = () => $('.explorer').classList.toggle('mobile-open'
 $('.panel-tabs').addEventListener('click', e => { const panel = e.target.closest('[data-panel]')?.dataset.panel; if (panel) { state.activeThread = null; if (panel === 'threads') { state.threadsScope = 'file'; state.threadFilter = 'all'; } showPanel(panel); updateUrl(); } });
 $('#panel-content').addEventListener('click', async e => {
   const target = e.target.closest('button'); if (!target) return;
-  if (target.id === 'mark-reviewed') { await api('/api/review', { method: 'POST', body: JSON.stringify({ project: state.project }) }); await refreshSide(); return; }
+  if (target.id === 'mark-reviewed') {
+    const project = state.project;
+    const versions = Object.fromEntries(pendingEvents().map(event => [event.id, event.afterHash]));
+    target.disabled = true;
+    try {
+      await api('/api/review', { method: 'POST', body: JSON.stringify({ project, versions }) });
+    } catch (error) {
+      if (project === state.project) notice(error.message, 'error');
+    }
+    if (project !== state.project) return;
+    try { await refreshSide(); }
+    catch { if (project === state.project) notice('Could not refresh Activity. Reload before reviewing more changes.', 'error'); }
+    finally { target.disabled = false; }
+    return;
+  }
   if (target.dataset.reviewIds) {
     target.disabled = true;
     try { await api('/api/review/items', { method: 'POST', body: JSON.stringify({ project: state.project, eventIds: target.dataset.reviewIds.split(','), versions: JSON.parse(target.dataset.reviewVersions) }) }); await refreshSide(); }

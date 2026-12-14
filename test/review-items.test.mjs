@@ -10,7 +10,7 @@ import { digest } from '../lib/core.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('reviewing one file leaves others pending and a later edit becomes pending again', async () => {
+test('file review and merged edits invalidate stale bulk reviews without losing baselines', async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'commonroom-review-items-'));
   const project = path.join(temp, 'project');
   await fs.mkdir(project);
@@ -39,6 +39,8 @@ test('reviewing one file leaves others pending and a later edit becomes pending 
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     assert.ok(ready, 'server started');
+    const snapshot = pending => ({ versions: Object.fromEntries(pending.map(e => [e.id, e.afterHash])) });
+    const initial = snapshot((await get('/api/review')).pending);
     const activity = await get('/api/events');
     assert.ok(!activity.events.some(item => item.id === 'a1'));
     assert.deepEqual(activity.summaries[0].events.map(item => item.id), ['a1', 'b1']);
@@ -47,15 +49,36 @@ test('reviewing one file leaves others pending and a later edit becomes pending 
     assert.equal((await post('/api/review/items', { eventIds: ['a1', 'a2'], versions: { a1: digest('a1\n'), a2: 'stale' } })).status, 409);
     assert.equal((await post('/api/review/items', { eventIds: ['a1', 'a2'], versions: { a1: digest('a1\n'), a2: digest('a2\n') } })).status, 201);
     assert.deepEqual((await get('/api/review')).pending.map(item => item.id), ['b1']);
+    assert.equal((await post('/api/review', initial)).status, 409);
+    const beforeNewFileEdit = snapshot((await get('/api/review')).pending);
     assert.deepEqual((await (await fetch(`${base}/api/review/diff?project=review-items&path=a.ts`)).json()).hunks, []);
     assert.equal((await post('/api/review/items', { eventIds: ['a1'], versions: { a1: digest('a1\n') } })).status, 409);
     await fs.writeFile(path.join(project, 'a.ts'), 'a3\n');
     await get('/api/tree');
     const pending = (await get('/api/review')).pending;
     assert.deepEqual(pending.map(item => item.path), ['b.ts', 'a.ts']);
+    assert.equal((await post('/api/review', beforeNewFileEdit)).status, 409);
+    assert.equal((await post('/api/review', {})).status, 400);
+    await fs.writeFile(path.join(project, 'a.ts'), 'a4\n');
+    await get('/api/tree');
+    const merged = (await get('/api/review')).pending;
+    assert.deepEqual(merged.map(e => e.id), pending.map(e => e.id));
+    assert.notEqual(merged[1].afterHash, pending[1].afterHash);
+    assert.equal((await post('/api/review', snapshot(pending))).status, 409);
+    assert.deepEqual((await get('/api/review')).pending, merged);
     const diff = await (await fetch(`${base}/api/review/diff?project=review-items&path=a.ts`)).json();
     assert.deepEqual(diff.hunks[0].removed, ['a2']);
-    assert.equal((await post('/api/review/items', { eventIds: pending.map(item => item.id), versions: Object.fromEntries(pending.map(item => [item.id, item.afterHash])) })).status, 201);
+    const retry = await post('/api/review', snapshot(merged));
+    assert.equal(retry.status, 201);
+    assert.equal((await get('/api/review')).checkpoint.id, retry.data.checkpoint.id);
+    assert.ok((await get('/api/events')).events.some(e => e.id === merged[1].id));
+    assert.equal((await get('/api/review')).pendingCount, 0);
+    await fs.writeFile(path.join(project, 'a.ts'), 'a5\n');
+    await fs.writeFile(path.join(project, 'b.ts'), 'b3\n');
+    await get('/api/tree');
+    const next = (await get('/api/review')).pending;
+    assert.equal(next.length, 2);
+    assert.equal((await post('/api/review/items', { eventIds: next.map(e => e.id), ...snapshot(next) })).status, 201);
     assert.equal((await get('/api/review')).pendingCount, 0);
   } finally {
     child.kill();
