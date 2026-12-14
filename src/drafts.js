@@ -12,7 +12,7 @@ export function draftStore(storage, owner, onFailure) {
     capture(project, tab) {
       const content = tab.model.getValue();
       if (content === tab.savedContent && !tab.writing) return this.clear(project, tab.path);
-      return this.save({ project, path: tab.path, base: tab.savedContent, hash: tab.hash, content });
+      return this.save({ project, path: tab.path, base: tab.savedContent, hash: tab.hash, content, pendingSave: !!tab.writing });
     },
     save(draft) {
       return attempt(store => {

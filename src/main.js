@@ -966,7 +966,16 @@ async function explorerMutation(action, path, newPath = '') {
   if (explorerMutationBusy) return;
   const projectId = state.project;
   if (action === 'rename' && drafts.list(projectId).some(item => pathWithin(item.path, path))) {
-    notice('Recover or discard drafts in this path before renaming.', 'error'); return;
+    await findDrafts();
+    if (projectId !== state.project) return;
+    if (recoverable.some(item => pathWithin(item.path, path))) {
+      notice('Open Recover drafts to save or discard changes in this path before renaming.', 'error');
+    } else if (drafts.list(projectId).some(item => pathWithin(item.path, path))) {
+      notice('Another window has drafts here. Save or close that window, then retry the rename.', 'error');
+    } else {
+      notice('The drafts were already saved. Retry the rename.');
+    }
+    return;
   }
   if ((action === 'delete' || action === 'rename') && (affectedDirty(path) || state.saving)) { notice('Save or close unsaved tabs in this path first.', 'error'); return; }
   if (action === 'delete' && !confirm(`Move ${path} to Commonroom Trash? You can undo this action.`)) return;
@@ -1158,7 +1167,7 @@ async function loadProject() {
   } catch (error) { notice(error.message, 'error'); }
 }
 window.addEventListener('beforeunload', event => {
-  if (resultFailed || state.tabs.some(t => t.draftFailed && t.model?.getValue() !== t.savedContent)) {
+  if (resultFailed || state.tabs.some(t => t.draftFailed && (t.writing || t.model?.getValue() !== t.savedContent))) {
     event.preventDefault(); event.returnValue = true;
   }
   const tab = activeTab();

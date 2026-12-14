@@ -10,7 +10,7 @@ export function recoveryDialog({ monaco, language, read, write, applied, discard
   const title = dialog.querySelector('h2'), body = dialog.querySelector('section');
   const status = dialog.querySelector('[role=status]'), footer = dialog.querySelector('footer');
   const cancel = dialog.querySelector('[data-cancel]');
-  let dispose, edited, busy = false;
+  let dispose, current, busy = false;
   function reset(heading, message = '') {
     dispose?.();
     dispose = null;
@@ -22,9 +22,9 @@ export function recoveryDialog({ monaco, language, read, write, applied, discard
     if (!dialog.open) dialog.showModal();
   }
   cancel.onclick = () => {
-    if (busy || (edited && !confirm('Discard manual edits to the merge result? Your original draft will be kept.'))) return;
-    if (edited) forget(edited);
-    edited = null;
+    if (busy || (current?.edited && !confirm('Discard manual edits to the merge result? Your original draft will be kept.'))) return;
+    if (current?.edited) forget(current.item);
+    current = null;
     dialog.close();
   };
   dialog.oncancel = e => { e.preventDefault(); cancel.click(); };
@@ -57,6 +57,7 @@ export function recoveryDialog({ monaco, language, read, write, applied, discard
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
   }
   function list(items) {
+    current = null;
     reset('Recover unsaved drafts', 'Review each draft before saving. Cancel keeps it for later.');
     for (const item of items) {
       const row = document.createElement('div');
@@ -74,22 +75,30 @@ export function recoveryDialog({ monaco, language, read, write, applied, discard
       body.append(row);
     }
   }
-  async function compare(item, base = item.base, mine = item.content, retry = false) {
+  function compare(item) {
+    // A fresh identity also invalidates an older read of the same file.
+    current = { item, edited: false };
+    return load(current, item.base, item.content, false);
+  }
+  async function load(session, base, mine, retry) {
+    const { item } = session;
     let disk;
     try { disk = await read(item); }
     catch (error) {
+      if (session !== current) return;
       if (error.status !== 404) throw error;
       reset(item.path, 'File missing on disk. Download a copy to keep your changes.');
       block(body, 'Your draft', mine);
       button(footer, 'Download copy', () => download(item.path, mine), true);
       return;
     }
-    const plan = mergePlan(base, mine, disk.content);
+    if (session !== current) return;
+    const plan = mergePlan(base, mine, disk.content, { pendingSave: !retry && item.pendingSave });
     const conflicts = plan.filter(part => !Array.isArray(part));
     const warning = retry ? 'Disk changed again. Your edits were carried forward. ' : '';
-    if (!conflicts.length) return preview(item, disk, mergeResult(plan), warning + 'Check the combined changes before saving.');
+    if (!conflicts.length) return preview(session, disk, mergeResult(plan), warning + 'Check the combined changes before saving.');
     reset(item.path, warning + 'Choose a starting version for each conflict. You can edit the result next.');
-    const next = button(footer, 'Edit result', () => preview(item, disk, mergeResult(plan), warning), true);
+    const next = button(footer, 'Edit result', () => preview(session, disk, mergeResult(plan), warning), true);
     next.disabled = true;
     for (const part of conflicts) {
       const card = document.createElement('article');
@@ -111,7 +120,9 @@ export function recoveryDialog({ monaco, language, read, write, applied, discard
       body.append(card);
     }
   }
-  function preview(item, disk, content, warning) {
+  function preview(session, disk, content, warning) {
+    if (session !== current) return;
+    const { item } = session;
     reset(item.path, warning + ' On disk → Editable result');
     const host = document.createElement('div');
     host.className = 'merge-editor';
@@ -121,23 +132,26 @@ export function recoveryDialog({ monaco, language, read, write, applied, discard
     const modified = monaco.editor.createModel(content, language(item.path));
     diff.setModel({ original, modified });
     modified.onDidChangeContent(() => {
-      edited = item;
+      if (session !== current) return;
+      session.edited = true;
       if (!remember(item, disk, modified.getValue())) status.textContent = 'Cannot back up this result. Save or download a copy before leaving.';
     });
     dispose = () => { diff.dispose(); original.dispose(); modified.dispose(); };
     button(footer, 'Download copy', () => download(item.path, modified.getValue()));
     button(footer, 'Save result', async () => {
+      if (session !== current) return;
       const result = modified.getValue();
       diff.updateOptions({ readOnly: true });
       try {
         const saved = await write(item, result, disk.hash);
-        if (edited) forget(edited);
-        edited = null;
+        if (session !== current) return;
+        if (session.edited) forget(item);
+        current = null;
         dialog.close();
         await applied(item, result, saved.hash);
       } catch (error) {
         if (error.status !== 409 && error.status !== 404) throw error;
-        await compare(item, disk.content, result, true);
+        if (session === current) await load(session, disk.content, result, true);
       } finally { if (!modified.isDisposed()) diff.updateOptions({ readOnly: false }); }
     }, true);
   }
