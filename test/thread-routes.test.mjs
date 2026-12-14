@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { digest } from '../lib/core.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -20,7 +20,22 @@ test('thread repair checks revisions and keeps messages, identity and resolution
   const statePath = path.join(temp, 'state.json');
   await fs.writeFile(config, JSON.stringify({ projects: [{ id: 'thread-test', name: 'Review items', directory: project }] }));
   const port = await new Promise((resolve, reject) => { const server = net.createServer(); server.once('error', reject); server.listen(0, '127.0.0.1', () => { const value = server.address().port; server.close(() => resolve(value)); }); });
-  const child = spawn(process.execPath, [path.join(root, 'server.mjs')], { cwd: root, env: { ...process.env, PORT: String(port), NODE_ENV: 'production', LOCAL_DEV_DASHBOARD_CONFIG: config, COMMONROOM_STATE_PATH: statePath }, stdio: 'ignore' });
+  // Queue a rollback before every write so handlers cannot rely on object
+  // references captured before their turn. No timing assumptions or sleeps.
+  const gate = path.join(temp, 'rollback.mjs');
+  await fs.writeFile(gate, `
+    import { StateStore } from '${new URL('../lib/state.mjs', import.meta.url).href}';
+    const proto = StateStore.prototype;
+    const atomic = proto.updateAtomic;
+    for (const method of ['update', 'updateAtomic']) {
+      const original = proto[method];
+      proto[method] = function (fn) {
+        atomic.call(this, () => { throw new Error('stale review'); }).catch(() => {});
+        return original.call(this, fn);
+      };
+    }
+  `);
+  const child = spawn(process.execPath, ['--import', pathToFileURL(gate).href, path.join(root, 'server.mjs')], { cwd: root, env: { ...process.env, PORT: String(port), NODE_ENV: 'production', LOCAL_DEV_DASHBOARD_CONFIG: config, COMMONROOM_STATE_PATH: statePath }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   const get = async route => (await (await fetch(`${base}${route}?project=thread-test`)).json());
   const post = async (route, body) => { const response = await fetch(`${base}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project: 'thread-test', ...body }) }); return { status: response.status, data: await response.json() }; };
@@ -38,6 +53,13 @@ test('thread repair checks revisions and keeps messages, identity and resolution
     const { data: { session } } = await post('/api/agent/session', { agent: 'Codex' });
     const reply = await post(route + '/reply', { sessionId: session.id, author: 'agent', text: 'Because.' });
     assert.equal(reply.data.thread.messages[1].source, 'agent');
+    assert.deepEqual((await get('/api/threads')).threads[0].messages, reply.data.thread.messages);
+    const ended = await post('/api/agent/session/' + session.id + '/end');
+    assert.ok(ended.data.session.endedAt);
+    const late = await post(route + '/reply', { sessionId: session.id, author: 'agent', text: 'Too late' });
+    assert.equal(late.status, 403);
+    const saved = JSON.parse(await fs.readFile(statePath, 'utf8'));
+    assert.equal(saved.sessions[0].endedAt, ended.data.session.endedAt);
     await fs.writeFile(path.join(project, 'a.ts'), 'replacement\n');
     await get('/api/tree');
     assert.equal((await get('/api/agent/context')).openThreads[0].anchor.uncertain, true);
