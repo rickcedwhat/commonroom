@@ -23,3 +23,20 @@
 .new-reply{color:var(--accent);font-size:11px;font-weight:600}
 .anchor-preview{overflow:auto;max-height:120px;background:var(--surface-alt);padding:8px}
 .thread-location,.composer .field-label{overflow-wrap:anywhere}
+#compare,#recover{color:var(--amber);cursor:pointer}
+.recovery{color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0;width:min(1080px,94vw);max-height:90vh;box-shadow:0 20px 70px #0003}
+.recovery[open]{display:flex;flex-direction:column}
+.recovery::backdrop{background:#10172566}
+.recovery header,.recovery footer,.draft-row{display:flex;gap:10px;align-items:center;padding:14px 18px}
+.recovery h2,.draft-row span{flex:1;margin:0;font-size:14px;overflow-wrap:anywhere}
+.recovery [role=status]{color:var(--muted);font-size:13px;padding:0 18px 14px}
+.recovery section{min-height:0;overflow:auto;border-top:1px solid var(--border)}
+.recovery footer{justify-content:flex-end;border-top:1px solid var(--border)}
+.recovery footer:empty{display:none}
+.recovery button{cursor:pointer}
+.recovery article{padding:16px 18px;border-bottom:1px solid var(--border);font-size:12px}
+.recovery pre{background:var(--surface-alt);margin:6px 0 12px;padding:10px;overflow:auto;max-height:24vh;font:13px/1.5 ui-monospace,monospace}
+.merge-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px}
+.merge-choices>div{min-width:0}
+.merge-choices button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.merge-editor{height:min(62vh,680px);width:100%}

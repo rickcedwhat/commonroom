@@ -1,3 +1,5 @@
+import { draftStore } from './drafts.js';
+import { recoveryDialog } from './recovery.js';
 import { isAgentReply, threadStatus } from './threads.js';
 import * as monaco from 'monaco-editor';
 import EditorWorker from '../node_modules/monaco-editor/esm/vs/editor/editor.worker.js?worker';
@@ -53,13 +55,14 @@ $('#app').innerHTML = `
       <span id="branch" class="branch"></span><span class="top-spacer"></span>
       <button id="files-toggle" class="top-action mobile-files" type="button">Files</button>
       <span class="local-status"><span class="live-dot"></span> Local workspace</span>
+      <button id="recover" class="top-action" hidden>Recover drafts</button>
       <button id="questions-shortcut" class="top-action" type="button"><span id="question-count" title="Project questions">Questions</span></button>
     </header>
     <div class="work-area">
       <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span class="explorer-head-actions"><span id="file-count"></span><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
       <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
       <main class="main-area">
-        <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
+        <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
         <div id="notice" class="notice hidden" role="status"></div>
         <div id="editor" class="editor" aria-label="Code editor"></div>
         <div id="media-preview" class="media-preview hidden" aria-label="Media preview"><div class="media-toolbar"><span id="media-details"></span><span class="media-toolbar-spacer"></span><button id="media-fit" type="button">Fit</button><button id="media-actual" type="button">100%</button><button id="media-zoom-out" type="button" aria-label="Zoom out">−</button><span id="media-zoom-label"></span><button id="media-zoom-in" type="button" aria-label="Zoom in">+</button></div><div id="media-viewport" class="media-viewport" tabindex="0"><div class="media-canvas"><img id="media-image" class="hidden" alt=""><div id="media-message" class="media-message" role="status"></div></div></div></div>
@@ -163,7 +166,118 @@ function activeTab() { return state.tabs.find(tab => tab.path === state.file); }
 function persistTabs() {
   storageSet(tabStorageKey(), JSON.stringify({ paths: state.tabs.map(tab => tab.path), active: state.file, positions: Object.fromEntries(state.tabs.filter(tab => tab.position).map(tab => [tab.path, tab.position])) }));
 }
+const owner = crypto.randomUUID();
+const lockName = 'commonroom-draft:' + owner + ':';
+if (navigator.locks) {
+  navigator.locks.request(lockName, () => new Promise(resolve => window.addEventListener('pagehide', resolve, { once: true }))).catch(() => {});
+}
+function storageWarning() {
+  notice('Draft storage unavailable. Keep this window open until changes are saved.', 'error');
+}
+const drafts = draftStore(() => localStorage, owner, storageWarning);
+const results = draftStore(() => localStorage, owner + ':merge', storageWarning);
+let resultFailed = false;
+let recoverable = [], draftScan = 0;
+function captureDraft(tab) {
+  if (!tab?.model) return;
+  tab.draftFailed = !drafts.capture(state.project, tab);
+}
+function draftCount() {
+  $('#recover').hidden = !recoverable.length;
+  $('#recover').textContent = 'Recover drafts (' + recoverable.length + ')';
+}
+window.addEventListener('storage', event => {
+  if (event.key && !recoverable.some(item => item.id === event.key)) return;
+  recoverable = recoverable.filter(item => item.id !== event.key && event.key);
+  draftCount();
+});
+async function findDrafts() {
+  const scan = ++draftScan;
+  const project = state.project;
+  recoverable = [];
+  draftCount();
+  const locks = await navigator.locks?.query().catch(() => null);
+  const items = drafts.list(project).filter(item => !locks?.held.some(lock => lock.name.startsWith('commonroom-draft:') && item.id.startsWith(lock.name)));
+  for (const item of items) {
+    if (project !== state.project || scan !== draftScan) return;
+    try {
+      const file = await api('/api/file?' + new URLSearchParams({ project, path: item.path }));
+      if (file.content === item.content && drafts.discard(item)) continue;
+    } catch { /* Missing or unavailable files still need recovery. */ }
+    if (project === state.project && scan === draftScan && storageGet(item.id) === item.raw) recoverable.push(item);
+  }
+  if (project === state.project) draftCount();
+}
+function discardRecovery(item) {
+  if (!drafts.discard(item)) throw new Error('This draft changed in another window. Refresh before continuing.');
+  recoverable = recoverable.filter(other => other.id !== item.id);
+  draftCount();
+}
+function checkTarget(item) {
+  const tab = state.tabs.find(t => t.path === item.path);
+  if (state.project !== item.project || (item.tab && (tab !== item.tab || tab !== activeTab() || tab.model?.getValue() !== item.content))) {
+    throw new Error('The editor changed. Open the comparison again.');
+  }
+  if (!item.tab && tab?.model && (tab.writing || tab.model.getValue() !== tab.savedContent)) {
+    throw new Error('Save or resolve the open editor buffer before restoring a different draft.');
+  }
+  return tab;
+}
+const recovery = recoveryDialog({
+  monaco, language: fileLanguage, discard: discardRecovery,
+  remember(item, disk, content) {
+    resultFailed = !results.save({ project: item.project, path: item.path, base: disk.content, hash: disk.hash, content, merge: true });
+    return !resultFailed;
+  },
+  forget(item) {
+    results.clear(item.project, item.path);
+    resultFailed = false;
+  },
+  async read(item) {
+    let response;
+    try { response = await api('/api/file?' + new URLSearchParams({ project: item.project, path: item.path })); }
+    finally { checkTarget(item); }
+    return response;
+  },
+  write(item, content, baseHash) {
+    checkTarget(item);
+    if (item.id && storageGet(item.id) !== item.raw) throw new Error('Draft changed in another window. Refresh before saving.');
+    return api('/api/file', { method: 'PUT', body: JSON.stringify({ project: item.project, path: item.path, content, baseHash }) });
+  },
+  async applied(item, content, hash) {
+    if (state.project !== item.project) return;
+    const tab = checkTarget(item);
+    clearNotice();
+    if (tab?.model) {
+      const active = tab === activeTab();
+      if (active) state.loading = true;
+      try { tab.model.setValue(content); } finally { if (active) state.loading = false; }
+      Object.assign(tab, { hash, savedContent: content, conflict: false });
+      if (active) Object.assign(state, { hash, savedContent: content, conflict: false });
+      captureDraft(tab);
+    }
+    if (item.id) {
+      try { discardRecovery(item); } catch (error) { notice(error.message, 'error'); }
+    }
+    renderTabs();
+    if (state.file !== item.path) await openFile(item.path);
+    if (activeTab()?.path === item.path) $('#save-state').textContent = 'Saved';
+    await refreshSide().catch(() => notice('Saved. Activity refresh failed.', 'error'));
+  },
+});
+$('#recover').onclick = () => recovery.list(recoverable);
+$('#compare').onclick = async () => {
+  const tab = activeTab();
+  if (!tab?.model || !tab.conflict) return;
+  const item = { project: state.project, path: tab.path, tab, base: tab.savedContent, content: tab.model.getValue() };
+  $('#compare').disabled = true;
+  try { await recovery.compare(item); }
+  catch (error) { if (activeTab() === tab) notice(error.message, 'error'); }
+  finally { $('#compare').disabled = false; }
+};
+
 function renderTabs() {
+  $('#compare').hidden = !activeTab()?.conflict;
   $('#file-tabs').innerHTML = state.tabs.map(tab => {
     const dirty = tab.model && tab.model.getValue() !== tab.savedContent;
     const status = tab.conflict ? 'Conflict' : dirty ? 'Unsaved' : '';
@@ -616,7 +730,7 @@ async function openFile(file, line = null) {
     return;
   }
   clearTimeout(state.saveTimer);
-  if (state.file && editor.getValue() !== state.savedContent) await saveFile();
+  if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile();
   if (requestId !== state.openRequestId || projectId !== state.project) return;
   const previous = activeTab();
   if (previous?.model && editor.getModel() === previous.model) { previous.viewState = editor.saveViewState(); previous.position = editor.getPosition(); previous.hash = state.hash; previous.savedContent = state.savedContent; previous.conflict = state.conflict; }
@@ -670,32 +784,49 @@ async function openFile(file, line = null) {
   finally { if (requestId === state.openRequestId) state.loading = false; }
 }
 async function saveFile() {
-  if (state.saving) { await new Promise(resolve => setTimeout(resolve, 100)); return saveFile(); }
+  const requested = activeTab();
+  while (state.saving) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    if (activeTab() !== requested) return false;
+  }
   if (!state.file || !activeTab()?.model || state.loading || state.conflict) return false;
   const content = editor.getValue(); if (content === state.savedContent) return true;
   const projectId = state.project, file = state.file, tab = activeTab(), removalVersion = tab?.removalVersion || 0;
-  state.saving = true; $('#save-state').textContent = 'Saving…';
+  tab.writing = state.saving = true; $('#save-state').textContent = 'Saving…';
   try {
     const result = await api('/api/file', { method: 'PUT', body: JSON.stringify({ project: projectId, path: file, content, baseHash: state.hash }) });
     if (projectId !== state.project || file !== state.file || activeTab() !== tab || (tab?.removalVersion || 0) !== removalVersion) return false;
-    state.hash = result.hash; state.savedContent = content; $('#save-state').textContent = 'Saved';
-    if (tab) { tab.hash = result.hash; tab.savedContent = content; tab.conflict = false; }
+    state.hash = result.hash; state.savedContent = content; $('#save-state').textContent = tab.model.getValue() === content ? 'Saved' : 'Editing';
+    tab.hash = result.hash; tab.savedContent = content; tab.conflict = false;
+    tab.writing = false;
+    captureDraft(tab);
     renderTabs();
-    await refreshSide();
-    if (editor.getValue() !== content) scheduleSave();
+    await refreshSide().catch(() => notice('Saved. Activity refresh failed.', 'error'));
+    if (activeTab() === tab && editor.getValue() !== content) { scheduleSave(); return false; }
     return true;
   } catch (error) {
     if (projectId !== state.project || file !== state.file || activeTab() !== tab || (tab?.removalVersion || 0) !== removalVersion) return false;
-    state.conflict = error.status === 409;
+    state.conflict = error.status === 409 || error.status === 404;
     if (tab) tab.conflict = state.conflict;
     $('#save-state').textContent = 'Unsaved';
     renderTabs();
-    notice(state.conflict ? 'This file changed on disk while you were editing. Your text is still here. Copy it before reloading the file.' : error.message, 'error');
+    notice(state.conflict ? 'The file changed or was removed on disk. Compare and resolve to keep your edits.' : error.message, 'error');
     return false;
-  } finally { state.saving = false; }
+  } finally { tab.writing = state.saving = false; }
 }
-function scheduleSave() { clearTimeout(state.saveTimer); $('#save-state').textContent = 'Editing'; renderTabs(); state.saveTimer = setTimeout(saveFile, 650); }
-editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []); renderReviewDecorations(); scheduleSave(); } });
+function scheduleSave() {
+  clearTimeout(state.saveTimer);
+  if (state.conflict) {
+    $('#save-state').textContent = 'Conflict';
+    renderTabs();
+    return;
+  }
+  $('#save-state').textContent = 'Editing';
+  renderTabs();
+  const tab = activeTab();
+  state.saveTimer = setTimeout(() => { if (tab === activeTab()) void saveFile(); }, 650);
+}
+editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { captureDraft(activeTab()); activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []); renderReviewDecorations(); scheduleSave(); } });
 editor.onDidChangeCursorPosition(e => { $('#cursor-position').textContent = `Line ${e.position.lineNumber}, Column ${e.position.column}`; const tab = activeTab(); if (tab) tab.position = e.position; });
 async function openThread(thread) {
   if (thread.projectId !== state.project) return;
@@ -784,12 +915,13 @@ async function closeTab(file, expectedProject = state.project) {
   if (!tab) return;
   if (file === state.file) {
     clearTimeout(state.saveTimer);
-    if (editor.getValue() !== state.savedContent) await saveFile();
+    if (state.saving || editor.getValue() !== state.savedContent) await saveFile();
   }
   if (expectedProject !== state.project) return;
   const index = state.tabs.indexOf(tab);
   if (index < 0) return;
   if (tab.model && tab.model.getValue() !== tab.savedContent && !confirm(`Discard unsaved changes in ${file}?`)) return;
+  drafts.clear(expectedProject, file);
   const wasActive = file === state.file;
   if (tab.loadPromise) state.openRequestId++;
   if (wasActive) { state.anchor = null; state.activeThread = null; editor.setModel(null); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false; state.lineTarget = null; }
@@ -808,7 +940,7 @@ $('#questions-shortcut').onclick = () => { state.activeThread = null; state.anch
 $('#project-select').onchange = async e => {
   $('#explorer-cancel').click(); closeExplorerMenu();
   clearTimeout(state.saveTimer);
-  if (state.file && editor.getValue() !== state.savedContent) await saveFile();
+  if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile();
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
@@ -833,6 +965,9 @@ function affectedDirty(path) { return state.tabs.some(tab => pathWithin(tab.path
 async function explorerMutation(action, path, newPath = '') {
   if (explorerMutationBusy) return;
   const projectId = state.project;
+  if (action === 'rename' && drafts.list(projectId).some(item => pathWithin(item.path, path))) {
+    notice('Recover or discard drafts in this path before renaming.', 'error'); return;
+  }
   if ((action === 'delete' || action === 'rename') && (affectedDirty(path) || state.saving)) { notice('Save or close unsaved tabs in this path first.', 'error'); return; }
   if (action === 'delete' && !confirm(`Move ${path} to Commonroom Trash? You can undo this action.`)) return;
   explorerMutationBusy = true;
@@ -995,6 +1130,7 @@ $('#panel-content').addEventListener('click', async e => {
 });
 
 async function loadProject() {
+  void findDrafts();
   try {
     const projectId = state.project;
     const data = await api(`/api/tree?project=${encodeURIComponent(projectId)}`);
@@ -1021,7 +1157,13 @@ async function loadProject() {
     } else { $('#editor').classList.add('hidden'); $('#media-preview').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; $('#cursor-position').textContent = ''; $('#status-help').textContent = '⌘⌥M to comment'; }
   } catch (error) { notice(error.message, 'error'); }
 }
-window.addEventListener('beforeunload', () => { const tab = activeTab(); if (tab) { tab.position = editor.getPosition(); persistTabs(); } });
+window.addEventListener('beforeunload', event => {
+  if (resultFailed || state.tabs.some(t => t.draftFailed && t.model?.getValue() !== t.savedContent)) {
+    event.preventDefault(); event.returnValue = true;
+  }
+  const tab = activeTab();
+  if (tab) { tab.position = editor.getPosition(); persistTabs(); }
+});
 let workspacePollActive = false;
 let workspacePollDone = Promise.resolve();
 async function pollAfterMutation() {
@@ -1029,6 +1171,7 @@ async function pollAfterMutation() {
   await pollWorkspace();
 }
 async function pollWorkspace() {
+  if (recovery.open) return;
   if (workspacePollActive) return workspacePollDone;
   workspacePollActive = true;
   let finishPoll;
@@ -1036,7 +1179,7 @@ async function pollWorkspace() {
   try {
     const projectId = state.project;
     const data = await api(`/api/tree?project=${encodeURIComponent(projectId)}`);
-    if (projectId !== state.project) return;
+    if (projectId !== state.project || recovery.open) return;
     const treeChanged = JSON.stringify(data.tree) !== JSON.stringify(state.tree);
     const branchChanged = data.branch !== state.branch;
     const changedBefore = state.pending.map(event => event.path).join('\0');
@@ -1085,11 +1228,11 @@ async function pollWorkspace() {
       }
       return;
     }
-    if (!tab?.model || tab.model !== model || model.getValue() !== tab.savedContent) return;
+    if (!tab?.model || tab.writing || tab.model !== model || model.getValue() !== tab.savedContent) return;
     const requestedHash = tab.hash, requestedContent = tab.savedContent;
     const file = await api(`/api/file?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(tab.path)}`);
     if (projectId !== state.project || activeTab() !== tab || editor.getModel() !== model
-      || tab.hash !== requestedHash || tab.savedContent !== requestedContent || model.getValue() !== requestedContent) return;
+      || tab.writing || recovery.open || tab.hash !== requestedHash || tab.savedContent !== requestedContent || model.getValue() !== requestedContent) return;
     if (file.hash === requestedHash) return;
     state.loading = true;
     try { model.setValue(file.content); } finally { state.loading = false; }
