@@ -32,16 +32,23 @@
     if (data.method === 'ui/resource-teardown') send({ id: data.id, result: {} });
     if (data.method !== 'ui/notifications/tool-result') return;
     const card = data.params?.structuredContent;
-    if (!card || data.params.isError || !/^https?:\/\//i.test(card.url)) {
-      button.hidden = true;
+    url = null;
+    button.hidden = true;
+    output.textContent = '';
+    if (data.params?.isError) {
+      const content = data.params.content;
+      const reason = Array.isArray(content)
+        ? content.filter(item => item?.type === 'text').map(item => item.text).join('\n').trim() : '';
+      output.textContent = reason ? 'Reply failed. ' + reason : 'Reply failed.';
+    } else if (!card || !/^https?:\/\//i.test(card.url)) {
       output.textContent = 'Thread link unavailable';
-      return;
+    } else {
+      url = card.url;
+      document.querySelector('small').textContent = 'Commonroom · ' + card.project + ' · ' + card.location;
+      document.querySelector('strong').textContent = card.question;
+      button.title = url;
+      button.hidden = false;
     }
-    url = card.url;
-    document.querySelector('small').textContent = 'Commonroom · ' + card.project + ' · ' + card.location;
-    document.querySelector('strong').textContent = card.question;
-    button.title = url;
-    button.hidden = false;
     send({ method: 'ui/notifications/size-changed', params: { height: document.body.scrollHeight } });
   });
   send({ id: 1, method: 'ui/initialize', params: {

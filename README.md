@@ -44,12 +44,12 @@ To attribute an agent edit reliably, read the file through Commonroom before edi
 A card or chat link can target a specific place in the IDE:
 
 ```text
-http://127.0.0.1:4011/?project=career-hub&file=src%2FApp.tsx&line=42&thread=<thread-id>
+http://127.0.0.1:4011/?project=career-hub&file=src%2FApp.tsx&thread=<thread-id>
 ```
 
 ### Chat replies
 
-When asked to answer a thread, call `commonroom_reply` with threadId, sessionId and text. The result includes the saved thread, its URL and a compact MCP Apps card with the original question, project and file location. Clicking the card asks the chat host to open Commonroom. The IDE follows the current anchor by thread ID. Uncertain anchors omit the line.
+When asked to answer a thread, call `commonroom_reply` with threadId, sessionId and text. The result includes the saved thread, its URL and a compact MCP Apps card with the original question, project and file location. Clicking the card asks the chat host to open Commonroom. The IDE follows the current anchor by thread ID. Line numbers on cards are for display only. Thread links use the current anchor when opened.
 
 In clients without card support, include the returned plain URL alongside the answer. Use the read-only `commonroom_link` tool to share an existing thread without posting. No chat ID is required. Set `COMMONROOM_URL` on the bridge for a custom local port.
 

@@ -42,7 +42,7 @@ server.registerTool('commonroom_reply', {
     const { projectId: project, path: file, anchor } = thread;
     const line = anchor.uncertain ? null : anchor.line;
     const url = new URL(origin);
-    url.search = new URLSearchParams({ project, file, ...(line ? { line } : {}), thread: thread.id });
+    url.search = new URLSearchParams({ project, file, thread: thread.id });
     const location = line ? file + ':' + line : file + ' (needs reattachment)';
     const card = { project, file, line, location, threadId: thread.id, question: thread.messages[0].text, url: url.href };
     return {
@@ -63,7 +63,7 @@ register('commonroom_link', 'Create a local IDE link to a project file, code lin
   const url = new URL(origin);
   url.searchParams.set('project', project);
   if (file) url.searchParams.set('file', file);
-  if (line) url.searchParams.set('line', String(line));
+  if (line && !thread) url.searchParams.set('line', String(line));
   if (thread) url.searchParams.set('thread', thread);
   return { url: url.toString() };
 }, true);
