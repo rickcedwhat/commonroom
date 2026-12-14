@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commonroom thread</title>
+<style>
+  :root { color-scheme: light dark; font: 14px system-ui }
+  body { margin: 0 }
+  button { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 14px; text-align: left;
+    background: transparent; color: inherit; border: 1px solid #8886; border-radius: 12px; font: inherit; cursor: pointer }
+  button:hover, button:focus-visible { background: #8881; outline-offset: -3px }
+  span { flex: 1; min-width: 0 }
+  strong, small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+  small { opacity: .75; margin-bottom: 4px }
+  [hidden] { display: none }
+  output { overflow-wrap: anywhere }
+</style>
+<button hidden type="button"><span><small></small><strong></strong></span>Open ↗</button>
+<output></output>
+<script>
+  const button = document.querySelector('button');
+  const output = document.querySelector('output');
+  const send = message => parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
+  let url, nextId = 2;
+  button.onclick = () => {
+    if (url) send({ id: nextId++, method: 'ui/open-link', params: { url } });
+  };
+  window.addEventListener('message', ({ source, data }) => {
+    if (source !== parent || data?.jsonrpc !== '2.0') return;
+    if (data.id === 1 && data.result) send({ method: 'ui/notifications/initialized', params: {} });
+    if (data.id >= 2 && (data.error || data.result?.isError)) output.textContent = url;
+    if (data.method === 'ui/resource-teardown') send({ id: data.id, result: {} });
+    if (data.method !== 'ui/notifications/tool-result') return;
+    const card = data.params?.structuredContent;
+    url = null;
+    button.hidden = true;
+    output.textContent = '';
+    if (data.params?.isError) {
+      const content = data.params.content;
+      const reason = Array.isArray(content)
+        ? content.filter(item => item?.type === 'text').map(item => item.text).join('\n').trim() : '';
+      output.textContent = reason ? 'Reply failed. ' + reason : 'Reply failed.';
+    } else if (!card || !/^https?:\/\//i.test(card.url)) {
+      output.textContent = 'Thread link unavailable';
+    } else {
+      url = card.url;
+      document.querySelector('small').textContent = 'Commonroom · ' + card.project + ' · ' + card.location;
+      document.querySelector('strong').textContent = card.question;
+      button.title = url;
+      button.hidden = false;
+    }
+    send({ method: 'ui/notifications/size-changed', params: { height: document.body.scrollHeight } });
+  });
+  send({ id: 1, method: 'ui/initialize', params: {
+    appInfo: { name: 'Commonroom thread', version: '1.0.0' },
+    appCapabilities: {}, protocolVersion: '2026-01-26',
+  } });
+</script>
+</html>

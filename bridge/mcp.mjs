@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 
 const origin = process.env.COMMONROOM_URL || 'http://127.0.0.1:4011';
@@ -24,7 +25,37 @@ register('commonroom_context', 'Read open code questions, shared context notes, 
 register('commonroom_events', 'Read edit activity and agent summaries for a project.', { project: z.string() }, ({ project }) => request(`/api/events?project=${encodeURIComponent(project)}`), true);
 register('commonroom_start_session', 'Start an attributable agent session before changing project files or answering IDE threads.', { project: z.string(), agent: z.string(), chatId: z.string().optional(), summary: z.string().optional() }, args => request('/api/agent/session', 'POST', args));
 register('commonroom_report_change', 'Report a file changed by the active agent session after writing it.', { sessionId: z.string(), path: z.string() }, args => request('/api/agent/change', 'POST', args));
-register('commonroom_reply', 'Post an answer to an IDE comment thread and associate it with the active Codex chat.', { threadId: z.string(), sessionId: z.string(), text: z.string() }, ({ threadId, sessionId, text }) => request(`/api/threads/${encodeURIComponent(threadId)}/reply`, 'POST', { author: 'agent', sessionId, text }));
+const cardUri = 'ui://commonroom/thread-card.html';
+const mimeType = 'text/html;profile=mcp-app';
+server.registerResource('Thread card', cardUri, { mimeType }, async () => ({
+  contents: [{ uri: cardUri, mimeType, text: await readFile(new URL('./thread-card.html', import.meta.url), 'utf8') }],
+}));
+
+server.registerTool('commonroom_reply', {
+  description: 'Post an explicitly requested reply to an open thread. Include the returned thread URL in chat when cards are unavailable. Use commonroom_link for navigation alone.',
+  inputSchema: { threadId: z.string().min(1), sessionId: z.string().min(1), text: z.string().trim().min(1).max(10000) },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  _meta: { ui: { resourceUri: cardUri } },
+}, async ({ threadId, sessionId, text }) => {
+  try {
+    const { thread } = await request(`/api/threads/${encodeURIComponent(threadId)}/reply`, 'POST', { author: 'agent', sessionId, text });
+    const { projectId: project, path: file, anchor } = thread;
+    const line = anchor.uncertain ? null : anchor.line;
+    const url = new URL(origin);
+    url.search = new URLSearchParams({ project, file, thread: thread.id });
+    const location = line ? file + ':' + line : file + ' (needs reattachment)';
+    const card = { project, file, line, location, threadId: thread.id, question: thread.messages[0].text, url: url.href };
+    return {
+      structuredContent: card,
+      content: [
+        { type: 'text', text: JSON.stringify({ ...card, thread }) },
+        { type: 'text', text: url.href },
+      ],
+    };
+  } catch (error) {
+    return { isError: true, content: [{ type: 'text', text: error.message }] };
+  }
+});
 register('commonroom_summarize_edits', 'Publish one readable activity summary for selected raw edit events. Raw events remain available.', { sessionId: z.string(), eventIds: z.array(z.string()), title: z.string(), description: z.string() }, args => request('/api/agent/activity-summary', 'POST', args));
 register('commonroom_add_context', 'Add a project decision, goal, or constraint to the shared context pane.', { project: z.string(), sessionId: z.string(), title: z.string(), text: z.string() }, args => request('/api/context', 'POST', args));
 register('commonroom_end_session', 'End an agent session after its work is reported.', { sessionId: z.string() }, ({ sessionId }) => request(`/api/agent/session/${encodeURIComponent(sessionId)}/end`, 'POST', {}));
@@ -32,7 +63,7 @@ register('commonroom_link', 'Create a local IDE link to a project file, code lin
   const url = new URL(origin);
   url.searchParams.set('project', project);
   if (file) url.searchParams.set('file', file);
-  if (line) url.searchParams.set('line', String(line));
+  if (line && !thread) url.searchParams.set('line', String(line));
   if (thread) url.searchParams.set('thread', thread);
   return { url: url.toString() };
 }, true);
