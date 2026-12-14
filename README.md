@@ -13,6 +13,8 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 
 ## Editing and comments
 
+- Right-click a tab or press Shift+F10 on it to pin, unpin or close tabs. Pins stay on the left and persist per project. Close Others and Close to the Right skip pinned, loading, saving, unsaved and conflicted files.
+
 - Changes made in the editor save to the selected local file after 650 ms of inactivity. A revision check prevents overwriting a file that changed on disk. On conflict, choose **Compare and resolve**. Commonroom merges independent changes, offers **Use mine** or **Use disk** where edits overlap, then opens an editable Monaco comparison. Only **Save result** writes the merge. A second disk change requires another review. Cancel keeps the original buffer. Large ambiguous edits may require choosing a whole-file starting point.
 - Commonroom stores unsaved text and its saved base in browser local storage per project, path and window. Reopen the project in the same browser profile and origin and select **Recover drafts** to compare or discard. For a missing file, download a copy. Resolve drafts before renaming. If storage fills up or is unavailable, keep the window open until you save. Clearing browser site data removes drafts.
 - Click the `+` in the editor gutter or press `⌘⌥M` (`Ctrl+Alt+M` on Windows/Linux) to start a thread. A selection offers a range anchor. Nearby declarations are offered as symbol anchors.

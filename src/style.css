@@ -40,3 +40,7 @@
 .merge-choices>div{min-width:0}
 .merge-choices button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 .merge-editor{height:min(62vh,680px);width:100%}
+
+.file-tree .tree-file, .file-tree .folder summary, .tree-file-name { cursor:pointer; user-select:none }
+.explorer-menu button:disabled { opacity:.45; cursor:default; background:none }
+.file-tab .pin { width:13px; height:13px; flex:none; fill:var(--accent) }
