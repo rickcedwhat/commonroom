@@ -386,15 +386,16 @@ function visibleEvents(events) {
   });
 }
 function unreadReplies(thread) {
-  return thread.messages.slice(1).filter(m => isAgentReply(m) && !storageGet(readKey(thread, m)));
+  return thread.messages.filter(m => isAgentReply(m) && !storageGet(readKey(thread, m)));
 }
 function readKey(thread, message) {
   return `commonroom-read:${thread.projectId}:${thread.id}:${message.id}`;
 }
 function renderQuestionsCount() {
   const unanswered = state.threads.filter(t => threadStatus(t) === 'Question').length;
+  const requests = state.threads.filter(t => threadStatus(t) === 'Needs you').length;
   const unread = state.threads.filter(t => unreadReplies(t).length).length;
-  $('#question-count').textContent = `${unanswered} unanswered · ${unread} unread`;
+  $('#question-count').textContent = `${requests ? 'For you ' + requests + ' · ' : ''}${unanswered} unanswered · ${unread} unread`;
 }
 const replyObserver = new IntersectionObserver(entries => {
   if (!state.panelOpen || state.panel !== 'threads' || document.hidden) return;
@@ -431,7 +432,7 @@ function threadCard(thread) {
   return `<button class="thread-card" data-thread="${thread.id}">
     <span class="thread-card-top">${badge(thread)}${unreadReplies(thread).length ? '<span class="new-reply">Unread</span>' : ''}<small>${locationLabel(thread)}</small></span>
     <strong>${escapeHtml(thread.messages[0].text)}</strong>
-    <small>${thread.messages.length} ${thread.messages.length === 1 ? 'message' : 'messages'} · ${stamp(thread.createdAt)}</small></button>`;
+    <small>${escapeHtml(thread.messages[0].author)} · ${thread.messages.length} ${thread.messages.length === 1 ? 'message' : 'messages'} · ${stamp(thread.createdAt)}</small></button>`;
 }
 function renderThreadList() {
   const project = state.threadsScope === 'all' || !state.file;
@@ -1094,9 +1095,12 @@ $('#panel-content').addEventListener('click', async e => {
   if (target.classList.contains('unknown-info')) { notice('Observed on disk without an agent bridge report. Ask the agent to use the bridge and report this path.'); return; }
   if (target.id === 'copy-bridge' || target.dataset.copyPath) {
     const directory = state.projects.find(p => p.id === state.project)?.directory || state.project;
-    const instructions = target.dataset.copyPath
-      ? `Commonroom observed an unattributed change in ${directory}/${target.dataset.copyPath}. Connect/register the Commonroom MCP bridge (run npm run bridge in the Commonroom project), read this file through Commonroom before editing, start an attributable agent session, report every changed file through report_change, and submit a concise activity summary. Do not claim edits you did not make.`
-      : `Connect the Commonroom MCP bridge by running npm run bridge from the Commonroom project. Open project ${directory}, read files through Commonroom, start an agent session, report every changed file, and submit a concise activity summary.`;
+    const instructions = (target.dataset.copyPath ? `Commonroom observed an unattributed change in ${directory}/${target.dataset.copyPath}. Do not claim edits you did not make. ` : '') +
+      `Run npm run bridge from Commonroom. For ${directory} use project ${JSON.stringify(state.project)}. ` +
+      'Call commonroom_read_file(project, path) before editing, then commonroom_start_session(project, agent). ' +
+      'Edit locally, call commonroom_report_change(sessionId, path) for each edit and commonroom_summarize_edits for related changes. ' +
+      'For a decision, call commonroom_create_thread with sessionId, path, text, revision from the latest read hash and anchor {kind:"line",line:1} at the relevant line. ' +
+      'Check commonroom_context for replies. Finish with commonroom_end_session(sessionId).';
     try { await navigator.clipboard.writeText(instructions); notice('Agent instructions copied.'); } catch { notice('Could not copy instructions.', 'error'); }
     return;
   }

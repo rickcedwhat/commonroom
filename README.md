@@ -32,12 +32,22 @@ The local JSON API and MCP bridge are the integration points for a Codex compani
 | Action | Endpoint |
 | --- | --- |
 | Read open questions and recent activity | `GET /api/agent/context?project=<id>` |
+| Read a file and its hash | `GET /api/file?project=<id>&path=<relative-path>` |
+| Ask a human | `POST /api/agent/threads` with sessionId, path, text and anchor including revision |
 | Start an attributable work session | `POST /api/agent/session` with `{"project":"career-hub","agent":"Codex","chatId":"..."}` |
 | Report a changed file after writing it | `POST /api/agent/change` with `{"sessionId":"...","path":"src/App.tsx"}` |
 | Answer a thread | `POST /api/threads/<thread-id>/reply` with `{"author":"agent","sessionId":"...","text":"..."}` |
 | Condense edit activities | `POST /api/agent/activity-summary` with `{"sessionId":"...","eventIds":["..."],"title":"...","description":"..."}` |
 | Add shared context | `POST /api/context` with `{"project":"career-hub","sessionId":"...","title":"...","text":"..."}` |
 | End the session | `POST /api/agent/session/<session-id>/end` |
+
+### Working with an MCP client
+
+1. Call `commonroom_read_file({"project":"career-hub","path":"src/App.tsx"})` to get path, content and hash. Save the hash for revision checks.
+2. Call `commonroom_start_session({"project":"career-hub","agent":"Codex"})`. Include a chatId only if the client provides one.
+3. Edit the local file, then call `commonroom_report_change({"sessionId":"<session.id>","path":"src/App.tsx"})`. Repeat the read, edit and report sequence for each file.
+4. To ask for a decision, read the latest version and call `commonroom_create_thread({"sessionId":"<session.id>","path":"src/App.tsx","text":"Keep this default?","revision":"<hash>","anchor":{"kind":"line","line":5}})`. Other anchors are `{"kind":"range","line":5,"endLine":7}` and `{"kind":"symbol","symbol":"ready"}`. Lines are one-based and inclusive. The bridge returns threadId, url and thread. The IDE marks the question **Needs you**. Check `commonroom_context({"project":"career-hub"})` for human replies in openThreads.
+5. Call `commonroom_end_session({"sessionId":"<session.id>"})` when finished.
 
 To attribute an agent edit reliably, read the file through Commonroom before editing it, start a session, then report each changed file. Reading it establishes the before revision. If a file changes without a report, Commonroom labels the observed change **Unknown**. It does not infer an author from a concurrently active session.
 
