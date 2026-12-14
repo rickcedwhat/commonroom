@@ -396,9 +396,27 @@ async function api(req, res, url) {
     return json(res, 200, { path: relative, currentHash, available: pending.length === 0 || hunks !== null && typeof base === 'string', actors, includesUiEdits, hunks: hunks || [] });
   }
   if (route === '/api/review' && req.method === 'POST') {
-    const data = await body(req); await projectFor(data.project);
-    const checkpoint = { id: randomUUID(), projectId: data.project, kind: 'review', actor: 'Cedrick', createdAt: new Date().toISOString() };
-    await store.update(state => { state.events.push(checkpoint); state.checkpoints[data.project] = checkpoint; (state.reviewBases ||= {})[data.project] = {}; (state.reviewedEvents ||= {})[data.project] = []; });
+    const { project: projectId, versions } = await body(req);
+    const project = await projectFor(projectId);
+    if (!versions || typeof versions !== 'object' || Array.isArray(versions) ||
+        !Object.keys(versions).length || Object.values(versions).some(hash => typeof hash !== 'string')) {
+      fail(400, 'Refresh Commonroom to review the current changes.');
+    }
+    const checkpoint = await store.updateAtomic(async state => {
+      // Serialize visibility filtering and checkpoint creation with edits, including merges into existing events.
+      const activity = await projectActivity(project);
+      const pending = pendingReviewEvents(activity.events, activity.checkpoint?.id, activity.reviewedIds);
+      if (pending.length !== Object.keys(versions).length ||
+          pending.some(event => !Object.hasOwn(versions, event.id) || versions[event.id] !== event.afterHash)) {
+        fail(409, 'Activity changed. Check the updated list before marking all reviewed again.');
+      }
+      const review = { id: randomUUID(), projectId, kind: 'review', actor: 'Cedrick', createdAt: new Date().toISOString() };
+      state.events.push(review);
+      state.checkpoints[projectId] = review;
+      (state.reviewBases ||= {})[projectId] = {};
+      (state.reviewedEvents ||= {})[projectId] = [];
+      return review;
+    });
     return json(res, 201, { checkpoint });
   }
   if (route === '/api/review/items' && req.method === 'POST') {
