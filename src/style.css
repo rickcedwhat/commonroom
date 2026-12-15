@@ -90,3 +90,25 @@
 .reply-box textarea { display:block; background:var(--surface-alt); font-size:13px; min-height:66px }
 .reply-box button:disabled { opacity:.5; cursor:default }
 .inbox-layout .composer { margin:8px; max-height:65%; overflow:auto; flex:none }
+
+/* Each region keeps its own horizontal scroll position. */
+.file-tabs { overflow:hidden; container-type:inline-size }
+.tab-region { position:relative; display:flex; flex:1; min-width:0; overflow-x:auto; overflow-y:hidden; scrollbar-width:thin; overscroll-behavior-x:contain }
+.tab-region::-webkit-scrollbar { height:4px }
+.tab-region:empty { display:none }
+.pinned-tabs { flex:0 1 auto; max-width:100% }
+.pinned-tabs:has(+ .regular-tabs:not(:empty)) { max-width:50%; border-right:1px solid var(--muted) }
+.tab-region .file-tab { max-width:min(200px,100%) }
+.tab-region .file-tab:has(.tab-parent) { max-width:min(270px,100%) }
+.tab-parent { color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:0 1 auto }
+.file-tab:has(.tab-parent) .file-tab-name { max-width:60%; flex:none }
+.file-tab .media-tab-icon,.file-tab .tab-close { flex:none }
+.tab-menu-hint { display:block; width:195px; padding:7px 9px; margin-top:4px; border-top:1px solid var(--border); color:var(--muted); font-size:11px; line-height:1.4 }
+
+@container (max-width:500px) {
+  .file-tab [data-tab] { padding-inline:6px; gap:4px }
+  .file-tab [data-tab]:has(.tab-parent) { display:grid; grid-template-rows:1fr 1fr; grid-auto-flow:column; gap:0 4px }
+  .file-tab [data-tab] :is(.pin,.media-tab-icon,.tab-indicator) { grid-row:span 2 }
+  .file-tab:has(.tab-parent) .file-tab-name { max-width:100%; align-self:end }
+  .tab-parent { align-self:start }
+}

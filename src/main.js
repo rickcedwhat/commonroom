@@ -1,4 +1,4 @@
-import { installTabMenu } from './tabs.js';
+import { installTabMenu, revealActiveTab, tabParents } from './tabs.js';
 import { draftStore } from './drafts.js';
 import { recoveryDialog } from './recovery.js';
 import { isAgentReply, threadStatus, pendingRequest, threadViews, panelDrafts } from './threads.js';
@@ -63,7 +63,7 @@ $('#app').innerHTML = `
       <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span class="explorer-head-actions"><span id="file-count"></span><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
       <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
       <main class="main-area">
-        <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
+        <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"><div class="tab-region pinned-tabs" role="presentation"></div><div class="tab-region regular-tabs" role="presentation"></div></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
         <div id="notice" class="notice hidden" role="status"></div>
         <div id="editor" class="editor" aria-label="Code editor"></div>
         <div id="media-preview" class="media-preview hidden" aria-label="Media preview"><div class="media-toolbar"><span id="media-details"></span><span class="media-toolbar-spacer"></span><button id="media-fit" type="button">Fit</button><button id="media-actual" type="button">100%</button><button id="media-zoom-out" type="button" aria-label="Zoom out">−</button><span id="media-zoom-label"></span><button id="media-zoom-in" type="button" aria-label="Zoom in">+</button></div><div id="media-viewport" class="media-viewport" tabindex="0"><div class="media-canvas"><img id="media-image" class="hidden" alt=""><div id="media-message" class="media-message" role="status"></div></div></div></div>
@@ -279,12 +279,19 @@ $('#compare').onclick = async () => {
 
 function renderTabs() {
   $('#compare').hidden = !activeTab()?.conflict;
-  $('#file-tabs').innerHTML = state.tabs.map(tab => {
+  const strip = $('#file-tabs');
+  const parents = tabParents(state.tabs);
+  const pinned = [], regular = [];
+  state.tabs.forEach((tab, index) => {
+    const suffix = parents[index] ? `<span class="tab-parent">· ${escapeHtml(parents[index])}</span>` : '';
     const dirty = tab.model && tab.model.getValue() !== tab.savedContent;
     const status = tab.conflict ? 'Conflict' : dirty ? 'Unsaved' : '';
-    return `<div class="file-tab ${tab.path === state.file ? 'active' : ''} ${tab.conflict ? 'conflict' : ''}" role="presentation"><button type="button" role="tab" aria-haspopup="menu" aria-selected="${tab.path === state.file}" data-tab="${escapeHtml(tab.path)}" title="${escapeHtml(tab.path)}">${tab.pinned ? '<svg class="pin" viewBox="0 0 16 16" role="img" aria-label="Pinned"><path d="M5 1h6v2l-1 1v4l3 2v1H8.6L8 16l-.6-5H3v-1l3-2V4L5 3z"/></svg>' : ''}${isImageFile(tab.path) ? '<span class="media-tab-icon" aria-hidden="true">▧</span>' : ''}<span class="file-tab-name">${escapeHtml(tab.path.split('/').at(-1))}</span>${status ? `<span class="tab-indicator" title="${status}" aria-label="${status}"></span>` : ''}</button><button type="button" class="tab-close" data-close-tab="${escapeHtml(tab.path)}" aria-label="Close ${escapeHtml(tab.path)}" title="Close ${escapeHtml(tab.path)}">×</button></div>`;
-  }).join('');
-  $('#file-tabs').querySelector('.file-tab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    const html = `<div class="file-tab ${tab.path === state.file ? 'active' : ''} ${tab.conflict ? 'conflict' : ''}" role="presentation"><button type="button" role="tab" aria-haspopup="menu" aria-selected="${tab.path === state.file}" data-tab="${escapeHtml(tab.path)}" aria-label="${escapeHtml(tab.path)}${tab.pinned ? ', pinned' : ''}${status ? ', ' + status : ''}" title="${escapeHtml(tab.path)}">${tab.pinned ? '<svg class="pin" viewBox="0 0 16 16" role="img" aria-label="Pinned"><path d="M5 1h6v2l-1 1v4l3 2v1H8.6L8 16l-.6-5H3v-1l3-2V4L5 3z"/></svg>' : ''}${isImageFile(tab.path) ? '<span class="media-tab-icon" aria-hidden="true">▧</span>' : ''}<span class="file-tab-name">${escapeHtml(tab.path.split('/').at(-1))}</span>${suffix}${status ? `<span class="tab-indicator" title="${status}" aria-label="${status}"></span>` : ''}</button><button type="button" class="tab-close" data-close-tab="${escapeHtml(tab.path)}" aria-label="Close ${escapeHtml(tab.path)}" title="Close ${escapeHtml(tab.path)}">×</button></div>`;
+    (tab.pinned ? pinned : regular).push(html);
+  });
+  strip.querySelector('.pinned-tabs').innerHTML = pinned.join('');
+  strip.querySelector('.regular-tabs').innerHTML = regular.join('');
+  revealActiveTab(strip);
 }
 function countFiles(nodes) { return nodes.reduce((n, item) => n + (item.type === 'file' ? 1 : countFiles(item.children || [])), 0); }
 const folderStorageKey = () => `commonroom-folders:${state.project}`;
@@ -851,6 +858,7 @@ async function openFile(file, line = null) {
   const requestId = ++state.openRequestId;
   const projectId = state.project;
   if (file === state.file && (activeTab()?.model || activeTab()?.media)) {
+    revealActiveTab($('#file-tabs'));
     if (line && activeTab()?.model) { editor.revealLineInCenter(line); editor.setPosition({ lineNumber: line, column: 1 }); state.lineTarget = line; updateUrl(); }
     if (activeTab()?.model) editor.focus(); else $('#media-viewport').focus();
     return;

@@ -1,9 +1,46 @@
-export function bulkTargets(tabs, target, rightOnly) {
+// Count suffixes within each filename group. A leading dot distinguishes
+// a project-root path from a longer path ending in the same directories.
+export function tabParents(tabs) {
+  const counts = new Map();
+  const suffixes = tabs.map(({ path }) => {
+    const parts = path.split('/');
+    const names = [];
+    let suffix = parts.pop();
+    while (true) {
+      counts.set(suffix, (counts.get(suffix) || 0) + 1);
+      names.push(suffix);
+      if (!parts.length) break;
+      suffix = parts.pop() + '/' + suffix;
+    }
+    return names;
+  });
+  return suffixes.map(names => {
+    const unique = names.find(name => counts.get(name) === 1);
+    if (unique === names[0]) return '';
+    const path = unique || './' + names.at(-1);
+    return path.slice(0, path.lastIndexOf('/'));
+  });
+}
+
+function canBulkClose(tab) {
+  return !tab.pinned && !tab.writing && !tab.conflict && !tab.loadPromise &&
+    (!tab.model || tab.model.getValue() === tab.savedContent);
+}
+
+export function bulkTargets(tabs, target, mode) {
   const index = tabs.indexOf(target);
   if (index < 0) return [];
-  return tabs.filter((tab, i) => tab !== target && (!rightOnly || i > index) &&
-    !tab.pinned && !tab.writing && !tab.conflict && !tab.loadPromise &&
-    (!tab.model || tab.model.getValue() === tab.savedContent));
+  return tabs.filter((tab, i) => (mode === 'all' || (tab !== target && (mode !== 'right' || i > index))) &&
+    canBulkClose(tab));
+}
+
+export function revealActiveTab(strip) {
+  const tab = strip.querySelector('.file-tab.active');
+  if (!tab) return;
+  const region = tab.parentElement;
+  const offset = tab.offsetLeft - region.scrollLeft;
+  if (offset < 0 || tab.offsetWidth > region.clientWidth) region.scrollLeft = tab.offsetLeft;
+  else if (offset + tab.offsetWidth > region.clientWidth) region.scrollLeft += offset + tab.offsetWidth - region.clientWidth;
 }
 
 export function installTabMenu(strip, { tabs, active, close, changed }) {
@@ -48,22 +85,39 @@ export function installTabMenu(strip, { tabs, active, close, changed }) {
       changed();
     });
     action('Close', tab => close(tab.path));
-    for (const right of [false, true]) {
-      action(right ? 'Close to the Right' : 'Close Others', async tab => {
-        const candidates = bulkTargets(tabs(), tab, right);
-        // Close the active tab last so we only switch editors once.
+    for (const [mode, label] of [['others', 'Close Others'], ['right', 'Close to the Right'], ['all', 'Close All']]) {
+      action(label, async tab => {
+        const candidates = bulkTargets(tabs(), tab, mode);
+        // Keep the active editor until last, including when the menu target closes.
         const selected = active();
-        for (const item of [...candidates.filter(t => t !== selected), selected]) {
-          if (candidates.includes(item) && bulkTargets(tabs(), tab, right).includes(item)) await close(item.path);
+        candidates.sort((a, b) => Number(a === selected) - Number(b === selected));
+        for (const item of candidates) {
+          if (tabs().includes(item) && canBulkClose(item)) await close(item.path);
         }
-      }, !bulkTargets(tabs(), target, right).length);
+      }, !bulkTargets(tabs(), target, mode).length);
     }
+    const hint = document.createElement('small');
+    hint.className = 'tab-menu-hint';
+    hint.textContent = 'Bulk close keeps pinned, unsaved, busy and conflicted tabs.';
+    menu.append(hint);
     const rect = button.getBoundingClientRect();
     menu.classList.remove('hidden');
     menu.style.left = Math.max(0, Math.min(keyboard ? rect.left : event.clientX, innerWidth - menu.offsetWidth - 8)) + 'px';
     menu.style.top = Math.max(0, Math.min(keyboard ? rect.bottom : event.clientY, innerHeight - menu.offsetHeight - 8)) + 'px';
     menu.firstElementChild.focus();
   }
+  strip.addEventListener('mousedown', event => {
+    if (event.button === 1 && event.target.closest('.file-tab')) event.preventDefault();
+  });
+  strip.addEventListener('auxclick', event => {
+    if (event.button !== 1) return;
+    const button = event.target.closest('.file-tab')?.querySelector('[data-tab]');
+    if (!button) return;
+    event.preventDefault();
+    close(button.dataset.tab);
+  });
+  const resize = new ResizeObserver(() => revealActiveTab(strip));
+  for (const region of strip.querySelectorAll('.tab-region')) resize.observe(region);
   strip.addEventListener('contextmenu', event => show(event, false));
   strip.addEventListener('keydown', event => {
     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) show(event, true);
