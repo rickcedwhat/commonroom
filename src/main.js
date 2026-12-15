@@ -1,3 +1,4 @@
+import { confirmAction } from './confirm.js';
 import { mountPanelTabs } from './panel-tabs.tsx';
 import { readSidebar } from './sidebar-api.ts';
 import { mountActivity } from './activity-panel.tsx';
@@ -224,6 +225,7 @@ async function findDrafts() {
   if (project === state.project) draftCount();
 }
 function discardRecovery(item) {
+  if (state.project !== item.project) throw new Error('The project changed. Open recovery again.');
   if (!drafts.discard(item)) throw new Error('This draft changed in another window. Refresh before continuing.');
   recoverable = recoverable.filter(other => other.id !== item.id);
   draftCount();
@@ -239,7 +241,7 @@ function checkTarget(item) {
   return tab;
 }
 const recovery = recoveryDialog({
-  monaco, language: fileLanguage, discard: discardRecovery,
+  monaco, language: fileLanguage, discard: discardRecovery, isCurrent: item => state.project === item.project,
   remember(item, disk, content) {
     resultFailed = !results.save({ project: item.project, path: item.path, base: disk.content, hash: disk.hash, content, merge: true });
     return !resultFailed;
@@ -425,6 +427,8 @@ function renderThreads() {
     replyDraft: id => draftsByTarget.get(replyKey(id))?.['reply-input'] || '',
     posting: submitting.has(activeThread ? replyKey(activeThread) : anchor?.key),
     changingStatus: submitting.has(draftKey('status', activeThread)),
+    deleting: submitting.has(draftKey('delete', activeThread)),
+    onDelete: deleteDiscussion,
     onFilter(filter) { state.threadFilter = filter; renderThreads(); },
     onScope(scope) { state.threadsScope = scope; renderThreads(); },
     onOpen: openThread,
@@ -446,9 +450,15 @@ function renderThreads() {
       renderThreads();
     },
     onRetarget() { if (anchor) openComposer(null, anchor.thread, anchor.text); },
-    onDiscard() {
-      if (!anchor || state.anchor !== anchor) return;
-      if (!anchor.thread) draftsByTarget.clear(anchor.key, draftsByTarget.get(anchor.key));
+    async onDiscard() {
+      if (!anchor || state.anchor !== anchor || submitting.has(anchor.key)) return;
+      const draft = draftsByTarget.get(anchor.key);
+      if (!anchor.thread && anchor.text && !await confirmAction({
+        title: 'Discard comment draft?', path: anchor.file,
+        detail: 'Your unsent comment will be lost.', action: 'Discard draft',
+      })) return;
+      if (project !== state.project || state.anchor !== anchor || submitting.has(anchor.key)) return;
+      if (!anchor.thread && !draftsByTarget.clear(anchor.key, draft)) return;
       state.activeThread = anchor.thread;
       state.anchor = null;
       renderThreads();
@@ -461,7 +471,7 @@ function renderThreads() {
 async function postReply(project, id, key) {
   const fields = draftsByTarget.get(key);
   const text = fields?.['reply-input']?.trim();
-  if (project !== state.project || !text || submitting.has(key)) return;
+  if (project !== state.project || !text || submitting.has(key) || submitting.has(draftKey('delete', id))) return;
   submitting.add(key);
   renderThreads();
   try {
@@ -478,9 +488,67 @@ async function postReply(project, id, key) {
   }
 }
 
+async function deleteDiscussion(thread, message) {
+  const { projectId: project, id, revision, messages } = thread;
+  const key = draftKey('delete', id);
+  const replyKey = draftKey('reply', id);
+  const draft = draftsByTarget.get(replyKey);
+  const count = messages.length;
+  const whole = !message || count === 1;
+  const current = () => state.project === project && state.panel === 'threads' && state.activeThread === id &&
+    state.threads.find(t => t.id === id)?.revision === revision && !submitting.has(replyKey) &&
+    !submitting.has(draftKey('status', id)) && (!whole || draftsByTarget.get(replyKey) === draft);
+  if (!current() || submitting.has(key)) return;
+  if (!revision) return notice('Refresh Commonroom before deleting comments.', 'error');
+  const remaining = count - 1;
+  const opening = message === messages[0] && !thread.openingDeleted;
+  const detail = !message
+    ? `Permanently delete this thread and ${count === 1 ? 'its only comment' : 'all ' + count + ' comments'}.`
+    : whole ? 'This is the only comment. Deleting it permanently removes the thread too.'
+    : `Permanently delete this ${opening ? 'opening ' : ''}comment. Keep the thread and ${remaining} other comment${remaining === 1 ? '' : 's'}.`;
+  const preview = (message || messages[0]).text;
+  const accepted = await confirmAction({
+    title: message ? 'Delete comment?' : 'Delete thread?',
+    path: thread.path,
+    detail: detail + (whole && draft?.['reply-input'] ? ' Your unsent reply will also be discarded.' : ''),
+    quote: preview.length > 180 ? preview.slice(0, 180) + '…' : preview,
+    action: message ? 'Delete comment' : 'Delete thread',
+  });
+  if (!accepted || project !== state.project) return;
+  if (!current()) return notice('The discussion changed. Review it before deleting.', 'error');
+  submitting.add(key);
+  renderThreads();
+  try {
+    const result = await api('/api/threads/' + encodeURIComponent(id) + '/delete', {
+      method: 'POST', body: JSON.stringify({ project, revision, scope: message ? 'message' : 'thread', messageId: message?.id }),
+    });
+    if (result.threadDeleted) draftsByTarget.clear(replyKey, draft);
+    if (state.project !== project) return;
+    if (result.threadDeleted && state.activeThread === id) {
+      state.activeThread = null;
+      updateUrl();
+    }
+    for (const removed of result.threadDeleted ? messages : [message]) {
+      try { localStorage.removeItem(readKey(thread, removed)); } catch { /* Read markers are optional. */ }
+    }
+    notice(result.threadDeleted ? 'Thread deleted.' : 'Comment deleted.');
+  } catch (error) {
+    if (project === state.project) notice(error.message, 'error');
+  } finally {
+    try {
+      if (project === state.project) await refreshSide();
+    } catch {
+      if (project === state.project) notice('Could not refresh the discussion. Reload to see the latest comments.', 'error');
+    } finally {
+      submitting.delete(key);
+      if (project === state.project) renderThreads();
+    }
+  }
+}
+
 async function changeThreadStatus(thread) {
   const key = draftKey('status', thread.id);
-  if (thread.projectId !== state.project || submitting.has(key)) return;
+  if (thread.projectId !== state.project || submitting.has(key) || submitting.has(draftKey('delete', thread.id))) return;
   submitting.add(key);
   renderThreads();
   try {
@@ -586,6 +654,13 @@ async function refreshSide(renderExplorer = true, treeChanged = false) {
   state.sideSignature = signature;
   state.counts = review.counts;
   if (state.undoId !== events.events[0]?.id) state.undoId = null;
+  const missing = state.activeThread || state.anchor?.thread;
+  if (missing && state.threads.some(t => t.id === missing) && !threads.threads.some(t => t.id === missing)) {
+    state.activeThread = null;
+    if (state.anchor?.thread === missing) state.anchor = null;
+    updateUrl();
+    notice('This thread is no longer available.');
+  }
   state.threads = threads.threads; state.events = events.events; state.summaries = events.summaries || []; state.contextNotes = context.notes;
   state.reviewedId = review.checkpoint?.id || ''; state.pending = review.pending || [];
   renderQuestionsCount(); renderPanel(); if (renderExplorer) renderTree(); renderDecorations(); refreshReviewDiff();
@@ -1049,9 +1124,23 @@ async function closeTab(file, expectedProject = state.project) {
     if (state.saving || editor.getValue() !== state.savedContent) await saveFile();
   }
   if (expectedProject !== state.project) return;
+  if (!state.tabs.includes(tab) || tab.path !== file) return;
+  if (tab.model && tab.model.getValue() !== tab.savedContent) {
+    const { model, savedContent, hash } = tab;
+    const version = model.getVersionId();
+    if (!await confirmAction({
+      title: 'Discard unsaved changes?', path: file,
+      detail: 'Close this tab and discard its local edits. The file on disk stays unchanged.',
+      action: 'Discard changes',
+      returnTo: () => [...document.querySelectorAll('[data-tab]')].find(el => el.dataset.tab === file),
+    })) return;
+    if (state.project !== expectedProject || !state.tabs.includes(tab) || tab.path !== file ||
+        tab.model !== model || model.isDisposed() || model.getVersionId() !== version ||
+        tab.writing || tab.savedContent !== savedContent || tab.hash !== hash) {
+      return notice('The tab changed. Review it before closing.', 'error');
+    }
+  }
   const index = state.tabs.indexOf(tab);
-  if (index < 0) return;
-  if (tab.model && tab.model.getValue() !== tab.savedContent && !confirm(`Discard unsaved changes in ${file}?`)) return;
   drafts.clear(expectedProject, file);
   const wasActive = file === state.file;
   if (tab.loadPromise) state.openRequestId++;
@@ -1114,12 +1203,36 @@ async function explorerMutation(action, path, newPath = '') {
     return;
   }
   if ((action === 'delete' || action === 'rename') && (affectedDirty(path) || state.saving)) { notice('Save or close unsaved tabs in this path first.', 'error'); return; }
-  if (action === 'delete' && !confirm(`Move ${path} to Commonroom Trash? You can undo this action.`)) return;
+  let revision;
+  if (action === 'delete') {
+    explorerMutationBusy = true;
+    try {
+      const preview = await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, path, action: 'trash-preview' }) });
+      if (projectId !== state.project) return;
+      revision = preview.revision;
+      const accepted = await confirmAction({
+        title: preview.directory ? 'Move folder to Trash?' : 'Move file to Trash?', path,
+        detail: (preview.directory ? 'The folder and all its contents' : 'The file') +
+          ' will move to Commonroom Trash. You can undo this action.',
+        action: 'Move to Trash',
+        returnTo: () => {
+          const row = [...document.querySelectorAll('#file-tree [data-file], #file-tree [data-folder]')]
+            .find(el => el.dataset.file === path || el.dataset.folder === path);
+          return preview.directory ? row?.querySelector('summary') : row;
+        },
+      });
+      if (!accepted || projectId !== state.project) return;
+      if (affectedDirty(path) || state.saving) return notice('Save or close unsaved tabs in this path first.', 'error');
+    } catch (error) {
+      if (projectId === state.project) notice(error.message, 'error');
+      return;
+    } finally { explorerMutationBusy = false; }
+  }
   explorerMutationBusy = true;
   const protectEditor = action === 'delete' || action === 'rename';
   if (protectEditor) editor.updateOptions({ readOnly: true });
   try {
-    const result = await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, action, path, newPath }) });
+    const result = await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, action, path, newPath, revision }) });
     if (projectId !== state.project) return;
     if (action === 'rename') {
       const moved = value => pathWithin(value, path) ? `${newPath}${value.slice(path.length)}` : value;
@@ -1189,7 +1302,7 @@ $('#file-tree').addEventListener('contextmenu', event => {
 });
 document.addEventListener('click', event => { if (!event.target.closest('#explorer-menu, #explorer-add')) closeExplorerMenu(); });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.defaultPrevented) return;
+  if (event.key !== 'Escape' || event.defaultPrevented || $('dialog[open]')) return;
   if (!$('#explorer-menu').classList.contains('hidden')) closeExplorerMenu();
   else if (explorerAction) $('#explorer-cancel').click();
   else if ($('.explorer').classList.contains('mobile-open')) {
@@ -1409,6 +1522,12 @@ async function init() {
     renderProjects(); await loadProject();
     const linked = state.threads.find(t => t.id === qs.get('thread'));
     if (linked) await openThread(linked);
+    else if (qs.get('thread')) {
+      state.activeThread = null;
+      updateUrl();
+      showPanel('threads');
+      notice('This thread is no longer available.');
+    }
     setInterval(pollWorkspace, 3000);
   } catch (error) { notice(error.message, 'error'); }
 }

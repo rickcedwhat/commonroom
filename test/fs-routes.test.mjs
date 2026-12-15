@@ -59,7 +59,16 @@ test('Explorer file actions validate paths, avoid collisions, and restore delete
     await fetch(`${base}/api/tree?project=fs-test`);
     const beforeUndo = await (await fetch(`${base}/api/review/diff?project=fs-test&path=baseline.txt`)).json();
     assert.deepEqual(beforeUndo.hunks[0].removed, ['before']);
-    const deletedBaseline = await request('delete', 'baseline.txt');
+    await fs.mkdir(path.join(project, 'nested'));
+    const preview = await request('trash-preview', 'nested');
+    assert.equal(preview.data.directory, true);
+    await fs.writeFile(path.join(project, 'nested', 'new.txt'), 'later');
+    assert.equal((await request('delete', 'nested', { revision: preview.data.revision })).status, 409);
+    assert.equal(await fs.readFile(path.join(project, 'nested', 'new.txt'), 'utf8'), 'later');
+    const updated = await request('trash-preview', 'nested');
+    assert.equal((await request('delete', 'nested', { revision: updated.data.revision })).status, 200);
+    const filePreview = await request('trash-preview', 'baseline.txt');
+    const deletedBaseline = await request('delete', 'baseline.txt', { revision: filePreview.data.revision });
     assert.equal(deletedBaseline.status, 200);
     const [restoredBaseline, overlappingScan] = await Promise.all([
       request('restore', '', { trashId: deletedBaseline.data.trashId }),

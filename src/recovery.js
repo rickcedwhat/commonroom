@@ -1,6 +1,7 @@
+import { confirmAction } from './confirm.js';
 import { mergePlan, mergeResult } from '../lib/merge.mjs';
 
-export function recoveryDialog({ monaco, language, read, write, applied, discard, remember, forget }) {
+export function recoveryDialog({ monaco, language, read, write, applied, discard, remember, forget, isCurrent }) {
   const dialog = document.createElement('dialog');
   dialog.className = 'recovery';
   dialog.setAttribute('aria-labelledby', 'recovery-heading');
@@ -21,9 +22,23 @@ export function recoveryDialog({ monaco, language, read, write, applied, discard
     body.scrollTop = 0;
     if (!dialog.open) dialog.showModal();
   }
-  cancel.onclick = () => {
-    if (busy || (current?.edited && !confirm('Discard manual edits to the merge result? Your original draft will be kept.'))) return;
-    if (current?.edited) forget(current.item);
+  cancel.onclick = async () => {
+    if (busy) return;
+    const session = current;
+    if (session?.edited) {
+      const version = session.version;
+      const accepted = await confirmAction({
+        title: 'Discard merge edits?', path: session.item.path,
+        detail: 'Your manual changes to the merge result will be lost. The original draft will stay available.',
+        action: 'Discard merge edits', returnTo: cancel,
+      });
+      if (!accepted || !dialog.open || current !== session || busy) return;
+      if (version !== session.version || !isCurrent(session.item)) {
+        status.textContent = 'The merge or project changed. Check the result again.';
+        return;
+      }
+      forget(session.item);
+    }
     current = null;
     dialog.close();
   };
@@ -38,7 +53,10 @@ export function recoveryDialog({ monaco, language, read, write, applied, discard
       busy = cancel.disabled = el.disabled = true;
       try { await run(); }
       catch (error) { status.textContent = error.message; }
-      finally { busy = cancel.disabled = el.disabled = false; }
+      finally {
+        busy = cancel.disabled = el.disabled = false;
+        if (dialog.open && el.isConnected && !dialog.contains(document.activeElement)) el.focus();
+      }
     };
     parent.append(el);
     return el;
@@ -65,11 +83,17 @@ export function recoveryDialog({ monaco, language, read, write, applied, discard
       const name = document.createElement('span');
       name.textContent = item.path + (item.merge ? ' · Edited merge' : '') + ' · ' + new Date(item.time).toLocaleString();
       row.append(name);
-      button(row, 'Discard', () => {
-        if (!confirm('Discard this draft of ' + item.path + '?')) return;
+      const remove = button(row, 'Discard', async () => {
+        const accepted = await confirmAction({
+          title: 'Discard draft?', path: item.path,
+          detail: 'This permanently removes the saved draft. The file on disk stays unchanged.',
+          action: 'Discard draft', returnTo: remove,
+        });
+        if (!accepted || !dialog.open || !row.isConnected || !isCurrent(item)) return;
         discard(item);
         row.remove();
         if (!body.children.length) dialog.close();
+        else body.querySelector('button')?.focus();
       });
       button(row, 'Restore & compare', () => compare(item), true);
       body.append(row);
@@ -77,7 +101,7 @@ export function recoveryDialog({ monaco, language, read, write, applied, discard
   }
   function compare(item) {
     // A fresh identity also invalidates an older read of the same file.
-    current = { item, edited: false };
+    current = { item, edited: false, version: 0 };
     return load(current, item.base, item.content, false);
   }
   async function load(session, base, mine, retry) {
@@ -134,6 +158,7 @@ export function recoveryDialog({ monaco, language, read, write, applied, discard
     modified.onDidChangeContent(() => {
       if (session !== current) return;
       session.edited = true;
+      session.version++;
       if (!remember(item, disk, modified.getValue())) status.textContent = 'Cannot back up this result. Save or download a copy before leaving.';
     });
     dispose = () => { diff.dispose(); original.dispose(); modified.dispose(); };

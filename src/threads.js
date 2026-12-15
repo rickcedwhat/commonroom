@@ -14,7 +14,7 @@ export function pendingRequest(thread) {
   for (let i = thread.messages.length - 1; i >= 0; i--) {
     const message = thread.messages[i];
     if (!message || !isAgentReply(message)) return null;
-    if (i === 0 || message.requestReply === true) return message;
+    if ((i === 0 && !thread.openingDeleted) || message.requestReply === true) return message;
   }
   return null;
 }
