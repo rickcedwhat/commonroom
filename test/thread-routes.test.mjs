@@ -78,6 +78,33 @@ test('thread repair checks revisions and keeps messages, identity and resolution
     assert.deepEqual(fixed.messages, reply.data.thread.messages);
     await post(route + '/reopen');
     assert.equal((await get('/api/agent/context')).openThreads[0].status, 'open');
+
+    const latest = async () => (await get('/api/threads')).threads[0];
+    const remove = async (scope, extra = {}) => post(route + '/delete', {
+      scope, revision: (await latest()).revision, ...extra,
+    });
+    const old = await latest();
+    assert.equal((await remove('thread', { project: 'commonroom' })).status, 404);
+    assert.equal((await remove('message')).status, 400);
+    assert.equal((await remove('thread', { messageId: old.messages[0].id })).status, 400);
+    assert.equal((await remove('message', { messageId: 'unknown' })).status, 404);
+    await post(route + '/reply', { text: 'Newer reply' });
+    assert.equal((await remove('thread', { revision: old.revision })).status, 409);
+    assert.equal((await remove('message', { revision: old.revision, messageId: old.messages[0].id })).status, 409);
+    assert.equal((await remove('message', { messageId: old.messages[0].id })).status, 200);
+    assert.deepEqual((await latest()).messages.map(m => m.text), ['Because.', 'Newer reply']);
+    assert.equal((await latest()).openingDeleted, true);
+    assert.equal((await get('/api/events')).events.find(e => e.kind === 'thread').messageDeleted, true);
+    assert.equal((await get('/api/agent/context')).openThreads[0].messages.length, 2);
+    await post(route + '/resolve');
+    await remove('message', { messageId: old.messages[1].id });
+    const last = await latest();
+    assert.equal(last.status, 'resolved');
+    assert.equal(last.messages.length, 1);
+    assert.equal((await remove('message', { messageId: last.messages[0].id })).data.threadDeleted, true);
+    assert.equal((await latest()), undefined);
+    assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')).threads, []);
+    assert.equal((await post(route + '/reply', { text: 'Late' })).status, 404);
   } finally {
     child.kill();
     await fs.rm(temp, { recursive: true, force: true });

@@ -34,6 +34,8 @@ interface ThreadsModel {
   replyDraft: (id: string) => string;
   posting: boolean;
   changingStatus: boolean;
+  deleting: boolean;
+  onDelete: (thread: Thread, message?: Message) => void;
   replySent: number;
   onRead: (thread: Thread, messages: Message[]) => void;
   onScope: (scope: Scope) => void;
@@ -83,7 +85,7 @@ function Composer({ draft, model }: { draft: ComposerDraft; model: ThreadsModel 
   return <div className="composer">
     <div className="composer-title">
       <strong>{draft.thread ? 'Reattach thread' : 'New comment'}</strong>
-      <button className="icon-button" aria-label="Discard comment" title="Discard comment" onClick={model.onDiscard}>×</button>
+      <button className="icon-button" aria-label="Discard comment" title="Discard comment" disabled={model.posting} onClick={model.onDiscard}>×</button>
     </div>
     <div className="field-label">Attach to {draft.file}</div>
     <div className="anchor-options">{[...options].map(([value, label]) =>
@@ -104,7 +106,7 @@ function ThreadCard({ thread, model }: { thread: Thread; model: ThreadsModel }) 
   const last = thread.messages.at(-1);
   if (!first || !last) return null;
   const draft = model.replyDraft(thread.id);
-  const preview = draft ? 'Draft · ' + draft : first === last ? 'Asked by ' + first.author : last.author + ' · ' + last.text;
+  const preview = draft ? 'Draft · ' + draft : first === last ? (thread.openingDeleted ? 'Reply by ' : 'Asked by ') + first.author : last.author + ' · ' + last.text;
   const label = location(thread);
   return <div className="timed-card">
     <button className="thread-card" data-thread={thread.id} onClick={() => model.onOpen(thread)}>
@@ -164,6 +166,7 @@ function Inbox({ model }: { model: ThreadsModel }) {
 }
 
 function ThreadDetail({ model, thread }: { model: ThreadsModel; thread: Thread }) {
+  const busy = model.deleting || model.posting || model.changingStatus;
   const resolved = thread.status === 'resolved';
   const [expanded, setExpanded] = useState(!!thread.anchor.uncertain);
   const ref = useConversationScroll(model.scroll, JSON.stringify([model.project, 'detail', thread.id]));
@@ -204,39 +207,49 @@ function ThreadDetail({ model, thread }: { model: ThreadsModel; thread: Thread }
       <div className="thread-actions">
         <button className="back-button" onClick={model.onBack}>‹ Threads</button>
         <Badge thread={thread} />
-        <button className="secondary-button" disabled={model.changingStatus}
+        <button className="secondary-button" disabled={busy}
           onClick={() => model.onStatus(thread)}>{resolved ? 'Reopen' : 'Resolve'}</button>
       </div>
       {thread.anchor.uncertain ? <div className="thread-location">{location(thread)}</div>
         : <button className="back-button" onClick={() => model.onOpen(thread)}>{location(thread)} ↗</button>}
+      <div className="discussion-tools">
       <details className="anchor-menu" open={expanded} onToggle={e => setExpanded(e.currentTarget.open)}>
         <summary>Anchor</summary>
         {thread.anchor.uncertain && <pre className="anchor-preview">{thread.anchor.snippet}</pre>}
         <button className="back-button" onClick={() => model.onReattach(thread.id)}>Reattach to editor selection</button>
       </details>
+      <button className="delete-thread" disabled={busy} onClick={() => model.onDelete(thread)}>Delete thread</button>
+      </div>
     </div>
     <div className="messages" ref={ref}>
+      {thread.openingDeleted && <small className="removed-opening">Opening comment deleted</small>}
       {thread.messages.map(message => <div key={message.id} className="message"
         data-unread={unread.has(message) ? message.id : undefined}>
         <div className="message-meta"><strong>{message.author}</strong>
           {unread.has(message) && <span className="new-reply">Unread</span>}
           <Time value={message.createdAt} identity={'message:' + thread.id + ':' + message.id} />
+          <button className="delete-comment" aria-label={'Delete comment by ' + message.author}
+            disabled={busy} title="Delete comment" onClick={() => model.onDelete(thread, message)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+              <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+            </svg>
+          </button>
         </div>
         <p>{message.text}</p>
         {message.chatId && <small>Linked to Codex chat {message.chatId.slice(0, 8)}</small>}
       </div>)}
     </div>
     {!resolved && <div className="reply-box">
-      <textarea aria-label="Reply" id="reply-input" placeholder="Write a reply…"
+      <textarea aria-label="Reply" id="reply-input" readOnly={model.deleting} placeholder="Write a reply…"
         value={model.replyDraft(thread.id)} onChange={e => model.onReplyText(thread.id, e.target.value)}
         onKeyDown={e => {
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            if (!model.posting) model.onReply(thread.id);
+            if (!busy) model.onReply(thread.id);
           }
         }} />
       <div className="thread-actions"><small>⌘/Ctrl + Enter</small>
-        <button className="primary-button" disabled={model.posting} onClick={() => model.onReply(thread.id)}>Reply</button>
+        <button className="primary-button" disabled={busy} onClick={() => model.onReply(thread.id)}>Reply</button>
       </div>
     </div>}
   </div>;

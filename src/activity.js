@@ -42,8 +42,11 @@ export function describe(event, thread, child = false) {
   const actor = event.actor === 'Unknown' ? 'Unattributed' : event.actor;
   const line = 'startLine' in event && event.startLine ? 'L' + event.startLine : '';
   if ('threadId' in event) {
+    if (event.messageDeleted || thread?.openingDeleted && event.kind === 'thread') {
+      return ['Comment deleted', join(actor, name, line, !thread && 'Thread unavailable')];
+    }
     const action = event.kind === 'reply' ? 'Replied' : 'Started thread';
-    return [thread?.messages[0]?.text || action, join(actor, name, line, thread ? action : 'Thread unavailable')];
+    return [thread?.openingDeleted ? action : thread?.messages[0]?.text || action, join(actor, name, line, thread ? action : 'Thread unavailable')];
   }
   if (event.kind === 'review') {
     const count = event.eventIds?.length;

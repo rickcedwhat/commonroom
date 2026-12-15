@@ -31,7 +31,7 @@ interface Review extends ProjectEvent {
 }
 
 export type ActivityEvent = Edit | Review
-  | (ProjectEvent & { kind: 'thread' | 'reply'; threadId: string; path: string; startLine?: number })
+  | (ProjectEvent & { kind: 'thread' | 'reply'; threadId: string; path: string; startLine?: number; messageDeleted?: boolean })
   | (ProjectEvent & { kind: 'context' });
 
 export interface Summary extends ProjectEvent {
@@ -49,6 +49,8 @@ interface AuthoredText extends Entry {
 }
 
 export interface Thread {
+  revision: string;
+  openingDeleted?: boolean;
   id: string;
   projectId: string;
   path: string;

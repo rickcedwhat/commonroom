@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { StateStore } from '../lib/state.mjs';
 import { makeAnchor } from '../lib/anchors.mjs';
 import { digest, changedLines } from '../lib/core.mjs';
-import { threadStatus, threadViews, panelDrafts } from '../src/threads.js';
+import { pendingRequest, threadStatus, threadViews, panelDrafts } from '../src/threads.js';
 
 async function fixture(content, input) {
   const store = new StateStore();
@@ -97,4 +97,11 @@ test('panel drafts isolate targets and only clear the submitted snapshot', () =>
   assert.equal(drafts.clear('p/reply/2', drafts.get('p/reply/2')), true);
   assert.equal(drafts.get('p/reply/2'), undefined);
   assert.deepEqual(drafts.get('q/context'), { title: 'note', text: 'body' });
+});
+
+test('a remaining agent reply only requests a decision explicitly after the opener is deleted', () => {
+  const thread = { openingDeleted: true, status: 'open', messages: [{ source: 'agent' }] };
+  assert.equal(pendingRequest(thread), null);
+  thread.messages[0].requestReply = true;
+  assert.equal(pendingRequest(thread), thread.messages[0]);
 });
