@@ -532,7 +532,7 @@ async function api(req, res, url) {
         const session = data.sessionId && state.sessions.find(s => s.id === data.sessionId && s.projectId === thread.projectId && !s.endedAt);
         if ((data.author === 'agent' || data.sessionId) && !session) fail(403, 'Active agent session required');
         if (thread.status === 'resolved') fail(409, 'Reopen this thread before replying');
-        thread.messages.push({ id: randomUUID(), source: session ? 'agent' : 'ui', author: session?.agent || 'Cedrick', text: data.text.trim(), chatId: session?.chatId || null, createdAt: new Date().toISOString() });
+        thread.messages.push({ id: randomUUID(), ...(session && data.requestReply === true ? { requestReply: true } : {}), source: session ? 'agent' : 'ui', author: session?.agent || 'Cedrick', text: data.text.trim(), chatId: session?.chatId || null, createdAt: new Date().toISOString() });
         state.events.push({ id: randomUUID(), kind: 'reply', projectId: thread.projectId, path: thread.path, actor: session?.agent || 'Cedrick', threadId: thread.id, createdAt: new Date().toISOString() });
       }
       return thread;

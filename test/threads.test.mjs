@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { StateStore } from '../lib/state.mjs';
 import { makeAnchor } from '../lib/anchors.mjs';
 import { digest, changedLines } from '../lib/core.mjs';
-import { threadStatus } from '../src/threads.js';
+import { threadStatus, threadViews, panelDrafts } from '../src/threads.js';
 
 async function fixture(content, input) {
   const store = new StateStore();
@@ -63,7 +63,38 @@ test('agent questions need attention until a human replies or resolves', () => {
   thread.messages.push({ source: 'ui' });
   assert.equal(threadStatus(thread), 'Answered');
   thread.messages.push({ source: 'agent' });
+  assert.equal(threadStatus(thread), 'Answered');
+  thread.messages.push({ source: 'agent', requestReply: true });
   assert.equal(threadStatus(thread), 'Needs you');
   thread.status = 'resolved';
   assert.equal(threadStatus(thread), 'Resolved');
+});
+
+test('the project inbox separates pending decisions from unread messages across files', () => {
+  const threads = ['a', 'b', 'c'].map(path => ({ path, status: 'open', messages: [{ source: 'agent' }] }));
+  const unread = t => t.path === 'c';
+  assert.equal(threadViews(threads, null, unread).needs.length, 3);
+  assert.deepEqual(threadViews(threads, 'b', unread).needs, [threads[1]]);
+  for (const thread of threads) thread.messages.push({ source: 'ui' }, { source: 'agent' });
+  assert.deepEqual(threadViews(threads, null, unread).needs, []);
+  assert.deepEqual(threadViews(threads, null, unread).unread, [threads[2]]);
+  threads[1].messages.push({ source: 'agent', requestReply: true }, { source: 'agent' });
+  assert.deepEqual(threadViews(threads, null, unread).needs, [threads[1]]);
+  threads[1].status = 'resolved';
+  assert.deepEqual(threadViews(threads, null, unread).needs, []);
+  assert.deepEqual(threadViews(threads, null, unread).resolved, [threads[1]]);
+});
+
+test('panel drafts isolate targets and only clear the submitted snapshot', () => {
+  const drafts = panelDrafts();
+  drafts.set('p/reply/1', { text: 'first' });
+  drafts.set('p/reply/2', { text: 'second' });
+  drafts.set('q/context', { title: 'note', text: 'body' });
+  const sent = drafts.get('p/reply/1');
+  drafts.set('p/reply/1', { text: 'newer' });
+  assert.equal(drafts.clear('p/reply/1', sent), false);
+  assert.equal(drafts.get('p/reply/1').text, 'newer');
+  assert.equal(drafts.clear('p/reply/2', drafts.get('p/reply/2')), true);
+  assert.equal(drafts.get('p/reply/2'), undefined);
+  assert.deepEqual(drafts.get('q/context'), { title: 'note', text: 'body' });
 });

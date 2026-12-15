@@ -44,3 +44,49 @@
 .file-tree .tree-file, .file-tree .folder summary, .tree-file-name { cursor:pointer; user-select:none }
 .explorer-menu button:disabled { opacity:.45; cursor:default; background:none }
 .file-tab .pin { width:13px; height:13px; flex:none; fill:var(--accent) }
+
+/* Thread inbox and shared editor preview */
+.panel-content.inbox-layout { display:flex; flex-direction:column; padding:0; overflow:hidden; background:var(--surface) }
+.inbox-layout * { min-width:0; overflow-wrap:anywhere }
+.inbox-head,.detail-head,.reply-box { padding:12px 14px; flex:none }
+.inbox-head,.detail-head { border-bottom:1px solid var(--border) }
+.inbox-scope,.inbox-scope>div,.detail-head .thread-actions { display:flex; align-items:center; gap:4px; flex-wrap:wrap }
+.inbox-scope { justify-content:space-between; font-size:14px }
+.inbox-scope>div { padding:3px; border-radius:7px; background:var(--surface-alt); border:1px solid var(--border) }
+.inbox-scope button { color:var(--muted); background:transparent; border:0; font-size:12px; padding:4px 7px; border-radius:5px }
+.inbox-scope button[aria-pressed=true] { background:var(--surface); color:var(--text); box-shadow:0 1px 3px var(--border); font-weight:600 }
+.inbox-scope button:disabled { opacity:.5; cursor:default }
+.inbox-head .thread-filters { margin:10px 0 0; gap:2px; justify-content:space-between }
+.inbox-head .thread-filters button { padding:5px; font-size:11.5px }
+.inbox-list,.messages { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }
+.thread-group { padding:8px 14px; background:var(--surface-alt); color:var(--muted); border-bottom:1px solid var(--border); font-size:11px; font-weight:600 }
+.thread-group:first-child { color:var(--amber) }
+.inbox-list .thread-card { padding:12px 14px; border:0; border-bottom:1px solid var(--border); margin:0; border-radius:0 }
+.inbox-list .thread-card-top { font-size:11.5px; color:var(--muted); margin:0 }
+.inbox-list .thread-card-top small { display:block; flex:1; font-size:inherit }
+.thread-card-top time,.thread-card-top span { white-space:nowrap; flex:none }
+.thread-card-top .draft-text { color:var(--accent) }
+.unread-dot { background:var(--accent); width:7px; height:7px; border-radius:50% }
+.inbox-list .thread-card strong { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; font-size:13px; margin:6px 0 }
+.inbox-list .thread-card:hover { background:var(--surface-alt) }
+.inbox-list .thread-card.thread-preview,.monaco-editor .thread-preview {
+  background:color-mix(in srgb,var(--accent) 15%,var(--surface));
+  box-shadow:inset 3px 0 var(--accent);
+}
+.monaco-editor .comment-glyph {
+  width:14px!important; height:14px!important; margin:4px 0 0 4px; border-radius:0; background:var(--accent); cursor:pointer;
+  mask:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 2h12v9H7l-4 3v-3H2Z' fill='none' stroke='black' stroke-width='1.5'/%3E%3C/svg%3E");
+}
+.inbox-layout .thread-detail { display:flex; flex-direction:column; height:100%; min-height:0; border:none; margin:0; padding:0 }
+.detail-head { max-height:40%; overflow:auto }
+.detail-head .thread-actions { margin:0 0 8px }
+.detail-head .back-button,.detail-head .thread-location { font-size:12px; text-align:left; margin:0 }
+.anchor-menu { margin-top:7px; font-size:11px; color:var(--muted) }
+.anchor-menu summary { cursor:pointer }
+.messages .message { padding:14px; font-size:13px }
+.messages .message-meta { gap:5px; flex-wrap:wrap }
+.messages .message p { margin:7px 0 0; font-size:13px; line-height:1.5 }
+.reply-box { border-top:1px solid var(--border); font-size:12px; color:var(--muted); max-height:46%; overflow:auto }
+.reply-box textarea { display:block; background:var(--surface-alt); font-size:13px; min-height:66px }
+.reply-box button:disabled { opacity:.5; cursor:default }
+.inbox-layout .composer { margin:8px; max-height:65%; overflow:auto; flex:none }
