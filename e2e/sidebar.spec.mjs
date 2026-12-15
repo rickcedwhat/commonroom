@@ -51,6 +51,10 @@ const test = base.extend({
         for (let i = 0; i < 24; i++) {
           messages.push({ ...messages[0], id: 'history-' + i, text: 'Previous message ' + i });
         }
+        for (let i = 0; i < 20; i++) {
+          threads.push({ ...thread, id: 'extra-' + i, path: 'other.ts',
+            messages: [{ ...messages[0], id: 'extra-message-' + i, text: 'Discussion ' + i }] });
+        }
         threads.push({ ...thread, id: 'detached', path: 'previous.ts',
           anchor: { ...thread.anchor, uncertain: true, snippet: 'const old = true;' },
           messages: [{ id: 'question', source: 'agent', author: 'Codex', text: 'Use this name?', createdAt }] });
@@ -323,8 +327,37 @@ test('gutter and card previews work both ways and a new comment can target a sym
   await expect(page.locator('.detail-head')).toContainText('demo.ts · ready');
 });
 
+test('repeating the comment shortcut refocuses the existing draft', async ({ page, workspace }) => {
+  const line = page.locator('.monaco-editor .view-line').first();
+  await line.click();
+  await page.keyboard.press('ControlOrMeta+Alt+m');
+  const input = page.locator('#comment-input');
+  await input.fill('Why');
+  const original = await input.elementHandle();
+  await line.click();
+  await page.keyboard.press('ControlOrMeta+Alt+m');
+  await expect(input).toBeFocused();
+  expect(await original.evaluate(el => el === document.activeElement)).toBe(true);
+  await page.keyboard.type(' ready?');
+  await expect(input).toHaveValue('Why ready?');
+});
+
 test.describe('project inbox', () => {
   test.use({ seedInbox: true });
+
+  test('Open retains its scroll position across shorter filters and scopes', async ({ page, workspace }) => {
+    await page.getByRole('tab', { name: 'Threads' }).click();
+    const list = page.locator('.inbox-list');
+    await list.evaluate(el => { el.scrollTop = 320; });
+    await expect(list).toHaveJSProperty('scrollTop', 320);
+    for (const [short, back] of [['#filter-needs', '#filter-open'], ['#scope-file', '#scope-all']]) {
+      await page.locator(short).click();
+      await expect(list.locator('.thread-card')).toHaveCount(1);
+      await expect(list).toHaveJSProperty('scrollTop', 0);
+      await page.locator(back).click();
+      await expect(list).toHaveJSProperty('scrollTop', 320);
+    }
+  });
 
   test('conversation scroll and in-progress replies are isolated across deep links and panel switches', async ({ page, workspace }) => {
     const url = new URL(page.url());

@@ -956,6 +956,7 @@ async function openThread(thread) {
   showPanel('threads');
   updateUrl();
 }
+let composerFocusRequest = 0;
 function openComposer(line = null, thread = null, text = '') {
   if (!state.file || !activeTab()?.model) return notice('Open a text file and select a target first.', 'error');
   const selection = editor.getSelection();
@@ -975,7 +976,7 @@ function openComposer(line = null, thread = null, text = '') {
     draftsByTarget.set(key, { 'comment-input': text });
   }
   if (!thread) text = draftsByTarget.get(key)?.['comment-input'] ?? text;
-  state.anchor = { key, file: state.file, content, line: start, endLine: end, symbols, choice: end > start ? 'range' : 'line', thread, text };
+  state.anchor = { key, focusRequest: ++composerFocusRequest, file: state.file, content, line: start, endLine: end, symbols, choice: end > start ? 'range' : 'line', thread, text };
   state.activeThread = null;
   state.threadFilter = 'open';
   showPanel('threads');

@@ -10,6 +10,7 @@ type Message = Thread['messages'][number];
 
 interface ComposerDraft {
   key: string;
+  focusRequest: number;
   file: string;
   line: number;
   endLine: number;
@@ -63,17 +64,19 @@ function Badge({ thread }: { thread: Thread }) {
   return <span className={'thread-badge' + tone}>{status}</span>;
 }
 
-function useScroll(positions: Map<string, number>, key: string, bottom = false) {
+function useConversationScroll(positions: Map<string, number>, key: string) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = ref.current!;
-    el.scrollTop = positions.get(key) ?? (bottom ? el.scrollHeight : 0);
+    el.scrollTop = positions.get(key) ?? el.scrollHeight;
     return () => { positions.set(key, el.scrollTop); };
-  }, [positions, key, bottom]);
+  }, [positions, key]);
   return ref;
 }
 
 function Composer({ draft, model }: { draft: ComposerDraft; model: ThreadsModel }) {
+  const input = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => { input.current?.focus(); }, [draft.focusRequest]);
   const options = new Map([['line', 'Line ' + draft.line]]);
   if (draft.endLine > draft.line) options.set('range', 'Lines ' + draft.line + '–' + draft.endLine);
   for (const name of draft.symbols) options.set('symbol:' + name, name);
@@ -86,7 +89,7 @@ function Composer({ draft, model }: { draft: ComposerDraft; model: ThreadsModel 
     <div className="anchor-options">{[...options].map(([value, label]) =>
       <label key={value}><input type="radio" name="anchor" value={value} checked={draft.choice === value}
         onChange={() => model.onChoice(value)} /> {label}</label>)}</div>
-    {!draft.thread && <textarea id="comment-input" aria-label="New comment" autoFocus
+    {!draft.thread && <textarea id="comment-input" aria-label="New comment" ref={input}
       placeholder="Ask a question or leave feedback" value={draft.text} onChange={e => model.onComment(e.target.value)} />}
     <div className="composer-foot">
       <button className="back-button" onClick={model.onRetarget}>Use current selection</button>
@@ -130,7 +133,11 @@ function Inbox({ model }: { model: ThreadsModel }) {
     ['Needs your reply', rows.filter(pendingRequest)],
     ['Other conversations', rows.filter(thread => !pendingRequest(thread))],
   ] as const;
-  const ref = useScroll(model.scroll, JSON.stringify([model.project, 'list', model.filter, file]));
+  const listKey = JSON.stringify([model.project, 'list', model.filter, file]);
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    list.current!.scrollTop = model.scroll.get(listKey) ?? 0;
+  }, [model.scroll, listKey]);
   return <>
     {model.draft && <Composer key={model.draft.key} draft={model.draft} model={model} />}
     <div className="inbox-head">
@@ -143,7 +150,9 @@ function Inbox({ model }: { model: ThreadsModel }) {
           {filters[key]}{views[key].length ? ' ' + views[key].length : ''}
         </button>)}</div>
     </div>
-    <div className="inbox-list" ref={ref}>
+    {/* Each filter owns its scroll events. A shorter list cannot clamp the outgoing list. */}
+    <div key={listKey} className="inbox-list" ref={list}
+      onScroll={event => model.scroll.set(listKey, event.currentTarget.scrollTop)}>
       {!rows.length && <div className="empty-panel">No matching threads.</div>}
       {groups.map(([label, threads]) => threads.length > 0 && <Fragment key={label}>
         {groups[0][1].length > 0 && model.filter !== 'needs' &&
@@ -157,7 +166,7 @@ function Inbox({ model }: { model: ThreadsModel }) {
 function ThreadDetail({ model, thread }: { model: ThreadsModel; thread: Thread }) {
   const resolved = thread.status === 'resolved';
   const [expanded, setExpanded] = useState(!!thread.anchor.uncertain);
-  const ref = useScroll(model.scroll, JSON.stringify([model.project, 'detail', thread.id]), true);
+  const ref = useConversationScroll(model.scroll, JSON.stringify([model.project, 'detail', thread.id]));
   const sent = useRef(model.replySent);
   useLayoutEffect(() => {
     if (sent.current !== model.replySent) {
