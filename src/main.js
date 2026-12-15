@@ -426,7 +426,7 @@ const threadScroll = new Map();
 const listKey = () => draftKey('list', state.threadFilter, state.threadsScope, state.threadsScope === 'file' ? state.file : '');
 function badge(thread) {
   const status = threadStatus(thread);
-  return `<span class="thread-badge ${status === 'Answered' ? 'answered' : ''}">${status}</span>`;
+  return `<span class="thread-badge ${status === 'Answered' ? 'answered' : status === 'Resolved' ? 'resolved' : ''}">${status}</span>`;
 }
 function locationLabel({ path, anchor }) {
   if (anchor.uncertain) return escapeHtml(path) + ' · Needs reattachment';
@@ -443,7 +443,7 @@ function threadCard(thread) {
       <small title="${locationLabel(thread)}">${locationLabel(thread)}</small>
       <time title="${stamp(last.createdAt)}">${new Date(last.createdAt).toLocaleTimeString(undefined, { timeStyle: 'short' })}</time></span>
     <strong>${escapeHtml(first.text)}</strong>
-    <span class="thread-card-top"><small class="${draft ? 'draft-text' : ''}">${escapeHtml(preview)}</small>
+    <span class="thread-card-top">${badge(thread)}<small class="${draft ? 'draft-text' : ''}">${escapeHtml(preview)}</small>
       ${thread.messages.length > 1 ? '<span>' + thread.messages.length + ' msgs</span>' : ''}</span></button>`;
 }
 function renderThreadList() {
@@ -457,8 +457,8 @@ function renderThreadList() {
   const content = groups.map(([label, threads]) => threads.length ?
     (groups[0][1].length && state.threadFilter !== 'needs' ? `<div class="thread-group">${label} · ${threads.length}</div>` : '') + threads.map(threadCard).join('') : '').join('');
   return `${renderComposer()}<div class="inbox-head"><div class="inbox-scope"><strong>Threads</strong><div>
-    <button data-scope="all" aria-pressed="${project}">Project</button>
-    <button data-scope="file" aria-pressed="${!project}" ${state.file ? '' : 'disabled'}>Current file</button></div></div>
+    <button id="scope-all" data-scope="all" aria-pressed="${project}">Project</button>
+    <button id="scope-file" data-scope="file" aria-pressed="${!project}" ${state.file ? '' : 'disabled'}>Current file</button></div></div>
     <div class="thread-filters">${filters}</div></div>
     <div class="inbox-list" data-scroll-key="${escapeHtml(listKey())}">${content || '<div class="empty-panel">No matching threads.</div>'}</div>`;
 }
@@ -536,7 +536,7 @@ function renderComposer() {
     <div class="field-label">Attach to ${escapeHtml(draft.file)}</div>
     <div class="anchor-options">${options.map(([value,label]) => `<label><input type="radio" name="anchor" value="${escapeHtml(value)}" ${draft.choice === value ? 'checked' : ''}> ${escapeHtml(label)}</label>`).join('')}</div>
     ${draft.thread ? '' : `<textarea id="comment-input" placeholder="Ask a question or leave feedback">${escapeHtml(draft.text)}</textarea>`}
-    <div class="composer-foot"><button class="back-button" data-retarget>Use current selection</button><button class="primary-button" id="post-comment">${draft.thread ? 'Reattach' : 'Post thread'}</button></div></div>`;
+    <div class="composer-foot"><button class="back-button" data-retarget>Use current selection</button><button class="primary-button" id="post-comment" ${submitting.has(draft.key) ? 'disabled' : ''}>${draft.thread ? 'Reattach' : 'Post thread'}</button></div></div>`;
 }
 function renderPanel() {
   $('.panel-tabs [data-panel="activity"]').classList.toggle('selected', state.panel === 'activity');
@@ -1010,10 +1010,11 @@ $('#panel-content').addEventListener('keydown', e => {
 });
 async function submitAnchor() {
   const draft = state.anchor;
-  if (!draft || draft.sending || (!draft.thread && !draft.text.trim())) return;
+  if (!draft || submitting.has(draft.key) || (!draft.thread && !draft.text.trim())) return;
   const submitted = draftsByTarget.get(draft.key);
   const text = draft.text.trim();
-  draft.sending = true;
+  submitting.add(draft.key);
+  $('#post-comment').disabled = true;
   try {
     if (editor.getValue() !== draft.content) throw new Error('Code changed. Select the target and click Use current selection.');
     if (!await saveFile() || state.anchor !== draft || state.file !== draft.file) return;
@@ -1033,7 +1034,11 @@ async function submitAnchor() {
     await refreshSide();
     updateUrl();
   } catch (error) { notice(error.message, 'error'); }
-  finally { draft.sending = false; }
+  finally {
+    submitting.delete(draft.key);
+    const button = $('#post-comment');
+    if (button && state.anchor?.key === draft.key) button.disabled = false;
+  }
 }
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyM, () => openComposer());
 function cycleTab(direction) {
