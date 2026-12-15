@@ -8,7 +8,8 @@ import { createInterface } from 'node:readline';
 
 const test = base.extend({
   seedActivity: [false, { option: true }],
-  workspace: async ({ page, seedActivity }, use) => {
+  seedInbox: [false, { option: true }],
+  workspace: async ({ page, seedActivity, seedInbox }, use) => {
     const temp = await mkdtemp(join(tmpdir(), 'commonroom-browser-'));
     const directory = join(temp, 'project');
     const config = join(temp, 'projects.json');
@@ -45,7 +46,16 @@ const test = base.extend({
         events.push({ id: 'missing', projectId, path: 'gone.ts', kind: 'reply', threadId: 'gone', createdAt, actor: 'Codex' });
         for (let i = 0; i < 22; i++) events.push({ id: 'context-' + i, kind: 'context', projectId, actor: 'Codex', createdAt });
       }
-      await writeFile(state, JSON.stringify({ events, summaries, threads: [thread] }));
+      const threads = [thread];
+      if (seedInbox) {
+        for (let i = 0; i < 24; i++) {
+          messages.push({ ...messages[0], id: 'history-' + i, text: 'Previous message ' + i });
+        }
+        threads.push({ ...thread, id: 'detached', path: 'previous.ts',
+          anchor: { ...thread.anchor, uncertain: true, snippet: 'const old = true;' },
+          messages: [{ id: 'question', source: 'agent', author: 'Codex', text: 'Use this name?', createdAt }] });
+      }
+      await writeFile(state, JSON.stringify({ events, summaries, threads }));
       child = spawn(process.execPath, ['server.mjs'], {
         env: { ...process.env, NODE_ENV: 'production', PORT: '0',
           LOCAL_DEV_DASHBOARD_CONFIG: config, COMMONROOM_STATE_PATH: state },
@@ -112,6 +122,7 @@ test('sidebar navigation preserves a focused draft across unchanged and changed 
   await page.waitForResponse(async response => response.request().method() === 'GET'
     && response.url().includes('/api/context?') && (await response.json()).notes.length > 0);
   await page.waitForResponse(r => r.url().includes('/api/context?'));
+  expect(await original.evaluate(el => el === document.activeElement)).toBe(true);
   await expect(draft).toBeFocused();
   await expect(draft).toHaveValue('Please check this');
   expect(await draft.evaluate(el => [el.selectionStart, el.selectionEnd])).toEqual([7, 12]);
@@ -251,4 +262,112 @@ test('a delayed Activity response cannot repopulate another project', async ({ p
   await expect(page.locator('.event-row')).toHaveCount(0);
   await page.locator('#project-select').selectOption('fixture');
   await expect(page.locator('.event-row')).toHaveCount(3);
+});
+
+test('reply submission preserves edits made during the write and keeps drafts scoped', async ({ page, workspace }) => {
+  await page.locator('[data-event-id="msg-1"] .event-card').click();
+  await expect(page).toHaveURL(/thread=discussion/);
+  const input = page.getByRole('textbox', { name: 'Reply' });
+  await input.fill('First reply');
+  const route = '**/api/threads/discussion/reply';
+  const writes = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(route, async request => {
+    writes.push(request.request().postDataJSON().text);
+    await gate;
+    await request.continue();
+  });
+  try {
+    await input.press('Control+Enter');
+    await expect(page.getByRole('button', { name: 'Reply', exact: true })).toBeDisabled();
+    await input.fill('Keep draft');
+    await input.press('Control+Enter');
+  } finally {
+    release();
+  }
+  await expect(page.locator('.message')).toHaveCount(4);
+  await expect(input).toHaveValue('Keep draft');
+  expect(writes).toEqual(['First reply']);
+  await page.getByRole('button', { name: '‹ Threads' }).click();
+  await expect(page.locator('.thread-card')).toContainText('Draft · Keep draft');
+  await page.locator('.thread-card').click();
+  await expect(input).toHaveValue('Keep draft');
+  await page.getByRole('button', { name: 'Resolve', exact: true }).click();
+  await expect(input).toHaveCount(0);
+  await page.getByRole('button', { name: 'Reopen' }).click();
+  await expect(input).toHaveValue('Keep draft');
+  await input.press('Control+Enter');
+  await expect(input).toHaveValue('');
+  await expect(page.locator('.message')).toHaveCount(5);
+  expect(writes).toEqual(['First reply', 'Keep draft']);
+});
+
+test('gutter and card previews work both ways and a new comment can target a symbol', async ({ page, workspace }) => {
+  await page.getByRole('tab', { name: 'Threads' }).click();
+  const card = page.locator('.thread-card');
+  await card.hover();
+  await expect(page.locator('.monaco-editor .thread-preview')).toBeVisible();
+  await page.locator('.panel-head').hover();
+  await expect(card).not.toHaveClass(/thread-preview/);
+  await page.locator('.monaco-editor .comment-glyph').hover();
+  await expect(card).toHaveClass(/thread-preview/);
+  await page.locator('.monaco-editor .view-line').first().click();
+  await page.keyboard.press('ControlOrMeta+Alt+m');
+  const input = page.locator('#comment-input');
+  await expect(input).toBeFocused();
+  await input.fill('Why ready?');
+  await page.getByRole('radio', { name: 'ready' }).check();
+  await page.locator('#post-comment').click();
+  await expect(page.locator('.message')).toContainText('Why ready?');
+  await expect(page.locator('.detail-head')).toContainText('demo.ts · ready');
+});
+
+test.describe('project inbox', () => {
+  test.use({ seedInbox: true });
+
+  test('conversation scroll and in-progress replies are isolated across deep links and panel switches', async ({ page, workspace }) => {
+    const url = new URL(page.url());
+    url.searchParams.set('thread', 'discussion');
+    await page.goto(url.href);
+    const input = page.getByRole('textbox', { name: 'Reply' });
+    const messages = page.locator('.messages');
+    await expect(input).toBeVisible();
+    await input.fill('Keep this draft');
+    await messages.evaluate(el => { el.scrollTop = 120; });
+    const top = await messages.evaluate(el => el.scrollTop);
+    expect(top).toBeGreaterThan(0);
+    await page.getByRole('button', { name: '‹ Threads' }).click();
+    await page.locator('.thread-card[data-thread="detached"]').click();
+    await expect(input).toHaveValue('');
+    await input.fill('Separate draft');
+    await page.getByRole('tab', { name: 'Activity' }).click();
+    await page.getByRole('tab', { name: 'Threads' }).click();
+    await page.locator('.thread-card[data-thread="discussion"]').click();
+    await expect(input).toHaveValue('Keep this draft');
+    expect(await messages.evaluate(el => el.scrollTop)).toBe(top);
+  });
+
+  test('filter requests by file, repair an uncertain anchor, and mark visible replies read', async ({ page, workspace }) => {
+    await page.locator('#questions-shortcut').click();
+    await expect(page.locator('#filter-needs')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.thread-card')).toContainText('Use this name?');
+    await page.locator('#scope-file').click();
+    await expect(page.locator('.thread-card')).toHaveCount(0);
+    await page.locator('#scope-all').click();
+    await page.locator('.thread-card').click();
+    await expect(page.locator('.anchor-preview')).toContainText('const old');
+    await page.getByText('Reattach to editor selection').click();
+    await page.locator('#post-comment').click();
+    await expect(page.locator('.detail-head')).toContainText('demo.ts · L1');
+    await page.getByRole('button', { name: '‹ Threads' }).click();
+    await page.locator('#filter-unread').click();
+    await expect(page.locator('.thread-card')).toHaveCount(1);
+    await page.locator('.thread-card').click();
+    await expect(page.locator('.message')).toHaveCount(27);
+    await page.locator('.messages').evaluate(el => { el.scrollTop = 0; });
+    await expect(page.locator('.new-reply')).toHaveCount(0);
+    await page.getByRole('button', { name: '‹ Threads' }).click();
+    await expect(page.locator('.thread-card')).toHaveCount(0);
+  });
 });

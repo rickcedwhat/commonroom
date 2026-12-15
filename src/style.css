@@ -131,7 +131,7 @@
 .crumb-menu button:not([hidden]) { display:block; width:100%; text-align:left; white-space:normal; overflow-wrap:anywhere }
 
 /* Activity */
-.activity-root { display:contents }
+.activity-root,.threads-root { display:contents }
 .activity-toolbar,.activity-section,.event-row,.event-card { display:flex; align-items:center; min-width:0 }
 .activity-toolbar,.activity-section,.event-row { border-bottom:1px solid var(--border) }
 .activity-toolbar { gap:6px; padding:6px 9px; background:var(--surface); font-size:13px }

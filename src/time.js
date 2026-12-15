@@ -18,13 +18,6 @@ export function timeParts(value, key = '') {
   return { label, full, iso: date.toISOString(), id: key ? 'time-' + encodeURIComponent(key) : undefined };
 }
 
-export function timestamp(value, key = '') {
-  const parts = timeParts(value, key);
-  if (!parts) return '';
-  const id = parts.id ? ` id="${parts.id}"` : '';
-  return `<button class="time-stamp"${id} aria-label="${parts.full}"><time datetime="${parts.iso}">${parts.label}</time></button>`;
-}
-
 export function installTimes(panel) {
   const tip = document.createElement('div');
   tip.className = 'exact-time';

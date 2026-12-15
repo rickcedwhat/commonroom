@@ -1,12 +1,13 @@
 import { mountPanelTabs } from './panel-tabs.tsx';
 import { readSidebar } from './sidebar-api.ts';
 import { mountActivity } from './activity-panel.tsx';
-import { timestamp, installTimes } from './time.js';
+import { mountThreads } from './threads-panel.tsx';
+import { installTimes } from './time.js';
 import { folderChain, installBreadcrumbs } from './explorer.js';
 import { installTabMenu, revealActiveTab, tabParents } from './tabs.js';
 import { draftStore } from './drafts.js';
 import { recoveryDialog } from './recovery.js';
-import { isAgentReply, threadStatus, pendingRequest, threadViews, panelDrafts } from './threads.js';
+import { isAgentReply, pendingRequest, panelDrafts } from './threads.js';
 import * as monaco from 'monaco-editor';
 import EditorWorker from '../node_modules/monaco-editor/esm/vs/editor/editor.worker.js?worker';
 import TsWorker from '../node_modules/monaco-editor/esm/vs/language/typescript/ts.worker.js?worker';
@@ -397,154 +398,142 @@ function renderQuestionsCount() {
   const unread = state.threads.filter(t => unreadReplies(t).length).length;
   $('#question-count').textContent = requests ? 'Needs you ' + requests : unread ? 'Unread ' + unread : 'Threads';
 }
-const replyObserver = new IntersectionObserver(entries => {
-  if (!state.panelOpen || state.panel !== 'threads' || document.hidden) return;
-  const thread = state.threads.find(t => t.id === state.activeThread);
-  if (!thread) return;
-  for (const { target, isIntersecting, intersectionRect } of entries) {
-    if (!isIntersecting || !intersectionRect.height || !target.isConnected) continue;
-    const message = thread.messages.find(m => m.id === target.dataset.unread);
-    if (!message) continue;
-    storageSet(readKey(thread, message), '1');
-    replyObserver.unobserve(target);
-    target.querySelector('.new-reply')?.remove();
-  }
-  renderQuestionsCount();
-}, { root: $('#panel-content') });
-function observeReplies() {
-  replyObserver.disconnect();
-  if (state.panelOpen && !document.hidden) {
-    for (const node of document.querySelectorAll('#panel-content [data-unread]')) replyObserver.observe(node);
-  }
-}
-document.addEventListener('visibilitychange', observeReplies);
-
 const draftsByTarget = panelDrafts();
 const submitting = new Set();
 const draftKey = (kind, ...target) => JSON.stringify([state.project, kind, ...target]);
 const threadScroll = new Map();
-const listKey = () => draftKey('list', state.threadFilter, state.threadsScope, state.threadsScope === 'file' ? state.file : '');
-function badge(thread) {
-  const status = threadStatus(thread);
-  return `<span class="thread-badge ${status === 'Answered' ? 'answered' : status === 'Resolved' ? 'resolved' : ''}">${status}</span>`;
+let threadsRoot = null;
+let replySent = 0;
+
+function markRead(thread, messages) {
+  if (!state.panelOpen || state.panel !== 'threads' || thread.projectId !== state.project ||
+      thread.id !== state.activeThread || document.hidden) return;
+  for (const message of messages) storageSet(readKey(thread, message), '1');
+  renderQuestionsCount();
+  renderThreads();
 }
-function locationLabel({ path, anchor }) {
-  if (anchor.uncertain) return escapeHtml(path) + ' · Needs reattachment';
-  const label = anchor.kind === 'symbol' ? anchor.symbol : anchor.kind === 'range' ? `L${anchor.line}–${anchor.endLine}` : `L${anchor.line}`;
-  return escapeHtml(path + ' · ' + label);
+
+function renderThreads() {
+  if (!threadsRoot) return;
+  const { project, threads, activeThread, file, anchor } = state;
+  const replyKey = id => JSON.stringify([project, 'reply', id]);
+  threadsRoot.render({
+    project, file, threads, visible: state.panelOpen, selected: activeThread,
+    scope: state.threadsScope, filter: state.threadFilter, scroll: threadScroll,
+    unread: unreadReplies, onRead: markRead, onPreview: syncThreadPreview,
+    draft: anchor && { ...anchor }, replySent,
+    replyDraft: id => draftsByTarget.get(replyKey(id))?.['reply-input'] || '',
+    posting: submitting.has(activeThread ? replyKey(activeThread) : anchor?.key),
+    changingStatus: submitting.has(draftKey('status', activeThread)),
+    onFilter(filter) { state.threadFilter = filter; renderThreads(); },
+    onScope(scope) { state.threadsScope = scope; renderThreads(); },
+    onOpen: openThread,
+    onBack() { state.activeThread = null; showPanel('threads'); updateUrl(); },
+    onStatus: changeThreadStatus,
+    onReattach: id => openComposer(null, id),
+    onReplyText(id, text) {
+      draftsByTarget.set(replyKey(id), { 'reply-input': text });
+      renderThreads();
+    },
+    onReply: id => postReply(project, id, replyKey(id)),
+    onChoice(choice) {
+      if (anchor && state.anchor === anchor) { anchor.choice = choice; renderThreads(); }
+    },
+    onComment(text) {
+      if (!anchor || state.anchor !== anchor) return;
+      draftsByTarget.set(anchor.key, { 'comment-input': text });
+      anchor.text = text;
+      renderThreads();
+    },
+    onRetarget() { if (anchor) openComposer(null, anchor.thread, anchor.text); },
+    onDiscard() {
+      if (!anchor || state.anchor !== anchor) return;
+      if (!anchor.thread) draftsByTarget.clear(anchor.key, draftsByTarget.get(anchor.key));
+      state.activeThread = anchor.thread;
+      state.anchor = null;
+      renderThreads();
+      updateUrl();
+    },
+    onPost: submitAnchor,
+  });
 }
-function threadCard(thread) {
-  const first = pendingRequest(thread) || thread.messages[0];
-  const last = thread.messages.at(-1);
-  const draft = draftsByTarget.get(draftKey('reply', thread.id))?.['reply-input'];
-  const preview = draft ? 'Draft · ' + draft : first === last ? 'Asked by ' + first.author : last.author + ' · ' + last.text;
-  return `<div class="timed-card"><button class="thread-card" data-thread="${thread.id}">
-    <span class="thread-card-top">${unreadReplies(thread).length ? '<span class="unread-dot" aria-label="Unread" title="Unread"></span>' : ''}
-      <small title="${locationLabel(thread)}">${locationLabel(thread)}</small>
-    </span>
-    <strong>${escapeHtml(first.text)}</strong>
-    <span class="thread-card-top">${badge(thread)}<small class="${draft ? 'draft-text' : ''}">${escapeHtml(preview)}</small>
-      ${thread.messages.length > 1 ? '<span>' + thread.messages.length + ' msgs</span>' : ''}</span></button>${timestamp(last.createdAt, `thread:${thread.id}`)}</div>`;
-}
-function renderThreadList() {
-  const project = state.threadsScope === 'all' || !state.file;
-  const views = threadViews(state.threads, project ? null : state.file, t => unreadReplies(t).length);
-  const labels = { open: 'Open', needs: 'Needs you', unread: 'Unread', resolved: 'Resolved' };
-  const filters = Object.entries(views).map(([key, rows]) =>
-    `<button id="filter-${key}" data-filter="${key}" aria-pressed="${state.threadFilter === key}">${labels[key]}${rows.length ? ' ' + rows.length : ''}</button>`).join('');
-  const rows = views[state.threadFilter];
-  const groups = [['Needs your reply', rows.filter(pendingRequest)], ['Other conversations', rows.filter(t => !pendingRequest(t))]];
-  const content = groups.map(([label, threads]) => threads.length ?
-    (groups[0][1].length && state.threadFilter !== 'needs' ? `<div class="thread-group">${label} · ${threads.length}</div>` : '') + threads.map(threadCard).join('') : '').join('');
-  return `${renderComposer()}<div class="inbox-head"><div class="inbox-scope"><strong>Threads</strong><div>
-    <button id="scope-all" data-scope="all" aria-pressed="${project}">Project</button>
-    <button id="scope-file" data-scope="file" aria-pressed="${!project}" ${state.file ? '' : 'disabled'}>Current file</button></div></div>
-    <div class="thread-filters">${filters}</div></div>
-    <div class="inbox-list" data-scroll-key="${escapeHtml(listKey())}">${content || '<div class="empty-panel">No matching threads.</div>'}</div>`;
-}
-function renderThreadDetail(thread) {
-  const resolved = thread.status === 'resolved';
-  const unread = new Set(unreadReplies(thread));
-  return `<div class="thread-detail">
-    <div class="detail-head"><div class="thread-actions"><button class="back-button" data-back-threads>‹ Threads</button>
-      ${badge(thread)}<button class="secondary-button" data-status="${resolved ? 'reopen' : 'resolve'}">${resolved ? 'Reopen' : 'Resolve'}</button></div>
-    ${thread.anchor.uncertain ? `<div class="thread-location">${locationLabel(thread)}</div>` :
-      `<button class="back-button" data-thread="${thread.id}">${locationLabel(thread)} ↗</button>`}
-    <details class="anchor-menu" ${thread.anchor.uncertain ? 'open' : ''}><summary>Anchor</summary>
-    ${thread.anchor.uncertain ? `<pre class="anchor-preview">${escapeHtml(thread.anchor.snippet)}</pre>` : ''}
-    <button class="back-button" data-reattach="${thread.id}">Reattach to editor selection</button></details></div>
-    <div class="messages" data-scroll-key="${escapeHtml(draftKey('detail', thread.id))}">
-    ${thread.messages.map(m => `<div class="message" ${unread.has(m) ? `data-unread="${m.id}"` : ''}>
-      <div class="message-meta"><strong>${escapeHtml(m.author)}</strong>${unread.has(m) ? '<span class="new-reply">Unread</span>' : ''}${timestamp(m.createdAt, `message:${thread.id}:${m.id}`)}</div>
-      <p>${escapeHtml(m.text)}</p>${m.chatId ? `<small>Linked to Codex chat ${escapeHtml(m.chatId.slice(0, 8))}</small>` : ''}</div>`).join('')}</div>
-    ${resolved ? '' : `<div class="reply-box"><textarea aria-label="Reply" id="reply-input" placeholder="Write a reply…"></textarea>
-    <div class="thread-actions"><small>⌘/Ctrl + Enter</small><button class="primary-button" data-reply="${thread.id}">Reply</button></div></div>`}</div>`;
-}
-function formKey(input) {
-  if (input.id === 'reply-input') return draftKey('reply', state.activeThread);
-  if (input.id === 'comment-input') return state.anchor.key;
-  return draftKey('context');
-}
-function restoreForms(panel) {
-  for (const input of panel.querySelectorAll('#reply-input,#comment-input,#context-title,#context-text')) {
-    const key = formKey(input);
-    input.dataset.draftKey = key;
-    input.value = draftsByTarget.get(key)?.[input.id] ?? input.value;
-    if (input.id === 'comment-input') state.anchor.text = input.value;
-    const submit = input.closest('.reply-box,.context-composer,.composer')?.querySelector('.primary-button');
-    if (submit) submit.disabled = submitting.has(key);
+
+async function postReply(project, id, key) {
+  const fields = draftsByTarget.get(key);
+  const text = fields?.['reply-input']?.trim();
+  if (project !== state.project || !text || submitting.has(key)) return;
+  submitting.add(key);
+  renderThreads();
+  try {
+    await api('/api/threads/' + id + '/reply', { method: 'POST', body: JSON.stringify({ text }) });
+    draftsByTarget.clear(key, fields);
+    if (project !== state.project) return;
+    await refreshSide();
+    if (project === state.project && id === state.activeThread) replySent++;
+  } catch (error) {
+    if (project === state.project) notice(error.message, 'error');
+  } finally {
+    submitting.delete(key);
+    if (project === state.project) renderThreads();
   }
 }
-async function postPanelForm(button) {
-  const input = button.dataset.reply ? $('#reply-input') : $('#context-text');
-  const key = input.dataset.draftKey;
+
+async function changeThreadStatus(thread) {
+  const key = draftKey('status', thread.id);
+  if (thread.projectId !== state.project || submitting.has(key)) return;
+  submitting.add(key);
+  renderThreads();
+  try {
+    const action = thread.status === 'resolved' ? 'reopen' : 'resolve';
+    await api('/api/threads/' + thread.id + '/' + action, { method: 'POST', body: '{}' });
+    if (thread.projectId === state.project) await refreshSide();
+  } catch (error) {
+    if (thread.projectId === state.project) notice(error.message, 'error');
+  } finally {
+    submitting.delete(key);
+    if (thread.projectId === state.project) renderThreads();
+  }
+}
+
+function restoreContext(panel) {
+  const key = draftKey('context');
+  for (const input of panel.querySelectorAll('#context-title,#context-text')) {
+    input.dataset.draftKey = key;
+    input.value = draftsByTarget.get(key)?.[input.id] ?? '';
+  }
+  $('#add-context').disabled = submitting.has(key);
+}
+
+async function postContext(button) {
+  const key = draftKey('context');
   const fields = draftsByTarget.get(key);
-  const text = fields?.[input.id]?.trim();
+  const text = fields?.['context-text']?.trim();
   const title = fields?.['context-title']?.trim();
   const project = state.project;
-  if (submitting.has(key) || !text || (!button.dataset.reply && !title)) return;
+  if (submitting.has(key) || !text || !title) return;
   submitting.add(key);
   button.disabled = true;
   try {
-    if (button.dataset.reply) {
-      await api('/api/threads/' + button.dataset.reply + '/reply', { method: 'POST', body: JSON.stringify({ text }) });
-    } else {
-      await api('/api/context', { method: 'POST', body: JSON.stringify({ project, title, text }) });
-    }
+    await api('/api/context', { method: 'POST', body: JSON.stringify({ project, title, text }) });
     if (draftsByTarget.clear(key, fields)) {
       for (const el of document.querySelectorAll('[data-draft-key]')) if (el.dataset.draftKey === key) el.value = '';
     }
-    if (project === state.project) {
-      await refreshSide();
-      const messages = $('.messages');
-      if (messages && button.dataset.reply === state.activeThread) messages.scrollTop = messages.scrollHeight;
-    }
+    if (project === state.project) await refreshSide();
   } catch (error) { if (project === state.project) notice(error.message, 'error'); }
   finally {
     submitting.delete(key);
-    const current = document.getElementById(input.id);
-    if (current?.dataset.draftKey === key) current.closest('.reply-box,.context-composer').querySelector('.primary-button').disabled = false;
+    if (project === state.project && $('#add-context')) $('#add-context').disabled = false;
   }
 }
-function renderComposer() {
-  const draft = state.anchor;
-  if (!draft) return '';
-  const options = [['line', 'Line ' + draft.line]];
-  if (draft.endLine > draft.line) options.push(['range', `Lines ${draft.line}–${draft.endLine}`]);
-  for (const name of draft.symbols) options.push(['symbol:' + name, name]);
-  return `<div class="composer"><div class="composer-title"><strong>${draft.thread ? 'Reattach thread' : 'New comment'}</strong><button class="icon-button" data-close-composer aria-label="Discard comment" title="Discard comment">×</button></div>
-    <div class="field-label">Attach to ${escapeHtml(draft.file)}</div>
-    <div class="anchor-options">${options.map(([value,label]) => `<label><input type="radio" name="anchor" value="${escapeHtml(value)}" ${draft.choice === value ? 'checked' : ''}> ${escapeHtml(label)}</label>`).join('')}</div>
-    ${draft.thread ? '' : `<textarea id="comment-input" placeholder="Ask a question or leave feedback">${escapeHtml(draft.text)}</textarea>`}
-    <div class="composer-foot"><button class="back-button" data-retarget>Use current selection</button><button class="primary-button" id="post-comment" ${submitting.has(draft.key) ? 'disabled' : ''}>${draft.thread ? 'Reattach' : 'Post thread'}</button></div></div>`;
-}
+
 function renderPanel() {
   renderPanelTabs(state.panel);
   const panel = $('#panel-content');
   panel.setAttribute('aria-labelledby', 'panel-tab-' + state.panel);
-  const prior = panel.querySelector('[data-scroll-key]');
-  const anchorOpen = panel.querySelector('.anchor-menu')?.open;
-  if (prior) threadScroll.set(prior.dataset.scrollKey, prior.scrollTop);
+  if (state.panel !== 'threads' && threadsRoot) {
+    threadsRoot.unmount();
+    threadsRoot = null;
+  }
   panel.classList.toggle('inbox-layout', state.panel === 'threads');
   panel.classList.toggle('activity-layout', state.panel === 'activity');
   if (state.panel === 'activity') {
@@ -560,37 +549,33 @@ function renderPanel() {
   }
   activityRoot?.unmount();
   activityRoot = null;
-  const scrollTop = panel.scrollTop;
-  const active = panel.contains(document.activeElement) ? document.activeElement.closest('button') : null;
-  const focusKey = active && { id: active.id, thread: active.dataset.thread };
   if (state.panel === 'threads') {
-    const selected = state.threads.find(t => t.id === state.activeThread);
-    panel.innerHTML = selected ? renderThreadDetail(selected) : renderThreadList();
-    const list = panel.querySelector('[data-scroll-key]');
-    if (selected && prior?.dataset.scrollKey === list.dataset.scrollKey && anchorOpen !== undefined) {
-      panel.querySelector('.anchor-menu').open = anchorOpen;
+    if (!threadsRoot) {
+      const host = document.createElement('div');
+      host.className = 'threads-root';
+      panel.replaceChildren(host);
+      threadsRoot = mountThreads(host);
     }
-    list.scrollTop = threadScroll.get(list.dataset.scrollKey) ?? (selected ? list.scrollHeight : 0);
-    observeReplies();
-  } else {
-    panel.innerHTML = `<div class="panel-section-head"><div><h2>Shared context</h2><p>Project notes visible to you and agents</p></div></div>${state.contextNotes.slice().reverse().map(note => `<div class="context-card"><span class="context-label">${escapeHtml(note.author)} · ${stamp(note.createdAt)}</span><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.text)}</p></div>`).join('') || '<div class="empty-panel">No context notes yet. Add a decision, constraint, or project goal.</div>'}<div class="context-composer"><input id="context-title" maxlength="160" placeholder="Title, such as a decision or constraint" aria-label="Context note title"><textarea id="context-text" placeholder="What should you and the agents remember?" aria-label="Context note text"></textarea><button id="add-context" class="primary-button">Add context</button></div>`;
+    renderThreads();
+    return;
   }
-  restoreForms(panel);
+  const scrollTop = panel.scrollTop;
+  const focused = document.activeElement === $('#add-context');
+  panel.innerHTML = `<div class="panel-section-head"><div><h2>Shared context</h2><p>Project notes visible to you and agents</p></div></div>${state.contextNotes.slice().reverse().map(note => `<div class="context-card"><span class="context-label">${escapeHtml(note.author)} · ${stamp(note.createdAt)}</span><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.text)}</p></div>`).join('') || '<div class="empty-panel">No context notes yet. Add a decision, constraint, or project goal.</div>'}<div class="context-composer"><input id="context-title" maxlength="160" placeholder="Title, such as a decision or constraint" aria-label="Context note title"><textarea id="context-text" placeholder="What should you and the agents remember?" aria-label="Context note text"></textarea><button id="add-context" class="primary-button">Add context</button></div>`;
+  restoreContext(panel);
   syncThreadPreview();
   panel.scrollTop = scrollTop;
-  if (focusKey?.id) panel.querySelector(`#${CSS.escape(focusKey.id)}`)?.focus({ preventScroll: true });
-  else if (focusKey?.thread) [...panel.querySelectorAll('[data-thread]')].find(el => el.dataset.thread === focusKey.thread)?.focus({ preventScroll: true });
+  if (focused) $('#add-context').focus({ preventScroll: true });
 }
 function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); const list = $('#panel-content .activity-list'); if (list) list.scrollTop = 0; else $('#panel-content').scrollTop = 0; editor.layout(); }
-function hidePanel() { state.panelOpen = false; syncThreadPreview(); $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
+function hidePanel() { state.panelOpen = false; renderThreads(); syncThreadPreview(); $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
 let sideRequest = 0;
 async function refreshSide(renderExplorer = true, treeChanged = false) {
   const request = ++sideRequest;
   const projectId = state.project;
   const { threads, events, review, context } = await readSidebar(projectId, api);
   if (projectId !== state.project || request !== sideRequest) return;
-  const radio = document.activeElement?.name === 'anchor' ? document.activeElement.value : null;
-  const draftIds = ['comment-input', 'reply-input', 'context-title', 'context-text'];
+  const draftIds = ['context-title', 'context-text'];
   const focusedId = draftIds.includes(document.activeElement?.id) ? document.activeElement.id : null;
   const selection = focusedId ? { start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : null;
   const signature = JSON.stringify([projectId, threads, events, review, context]);
@@ -604,7 +589,6 @@ async function refreshSide(renderExplorer = true, treeChanged = false) {
   state.threads = threads.threads; state.events = events.events; state.summaries = events.summaries || []; state.contextNotes = context.notes;
   state.reviewedId = review.checkpoint?.id || ''; state.pending = review.pending || [];
   renderQuestionsCount(); renderPanel(); if (renderExplorer) renderTree(); renderDecorations(); refreshReviewDiff();
-  if (radio) [...document.querySelectorAll('input[name="anchor"]')].find(input => input.value === radio)?.focus({ preventScroll: true });
   if (focusedId && document.getElementById(focusedId)) { const input = document.getElementById(focusedId); input.focus(); input.setSelectionRange(selection.start, selection.end); }
 }
 let decorations = [];
@@ -649,6 +633,7 @@ document.addEventListener('click', event => {
 const previewLines = editor.createDecorationsCollection();
 let gutterLine = 0;
 let previewCard = null;
+let previewRange = '';
 function syncThreadPreview() {
   const list = $('.inbox-list');
   const model = editor.getModel();
@@ -672,7 +657,9 @@ function syncThreadPreview() {
       break;
     }
   }
-  if (card === previewCard) return;
+  const range = thread ? thread.anchor.line + ':' + thread.anchor.endLine : '';
+  if (card === previewCard && range === previewRange) return;
+  previewRange = range;
   previewCard?.classList.remove('thread-preview');
   previewCard = card;
   if (!card) { previewLines.clear(); return; }
@@ -987,26 +974,16 @@ function openComposer(line = null, thread = null, text = '') {
     draftsByTarget.clear(state.anchor.key, draftsByTarget.get(state.anchor.key));
     draftsByTarget.set(key, { 'comment-input': text });
   }
+  if (!thread) text = draftsByTarget.get(key)?.['comment-input'] ?? text;
   state.anchor = { key, file: state.file, content, line: start, endLine: end, symbols, choice: end > start ? 'range' : 'line', thread, text };
   state.activeThread = null;
   state.threadFilter = 'open';
   showPanel('threads');
-  $('#comment-input')?.focus();
 }
-$('#panel-content').addEventListener('change', e => {
-  if (state.anchor && e.target.name === 'anchor') state.anchor.choice = e.target.value;
-});
 $('#panel-content').addEventListener('input', e => {
   const key = e.target.dataset.draftKey;
   if (!key) return;
   draftsByTarget.set(key, { ...draftsByTarget.get(key), [e.target.id]: e.target.value });
-  if (state.anchor && e.target.id === 'comment-input') state.anchor.text = e.target.value;
-});
-$('#panel-content').addEventListener('keydown', e => {
-  if (e.target.id === 'reply-input' && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.isComposing) {
-    e.preventDefault();
-    $('[data-reply]')?.click();
-  }
 });
 async function submitAnchor() {
   const draft = state.anchor;
@@ -1014,7 +991,7 @@ async function submitAnchor() {
   const submitted = draftsByTarget.get(draft.key);
   const text = draft.text.trim();
   submitting.add(draft.key);
-  $('#post-comment').disabled = true;
+  renderThreads();
   try {
     if (editor.getValue() !== draft.content) throw new Error('Code changed. Select the target and click Use current selection.');
     if (!await saveFile() || state.anchor !== draft || state.file !== draft.file) return;
@@ -1036,8 +1013,7 @@ async function submitAnchor() {
   } catch (error) { notice(error.message, 'error'); }
   finally {
     submitting.delete(draft.key);
-    const button = $('#post-comment');
-    if (button && state.anchor?.key === draft.key) button.disabled = false;
+    renderThreads();
   }
 }
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyM, () => openComposer());
@@ -1100,8 +1076,8 @@ $('#project-select').onchange = async e => {
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   state.tree = []; state.events = []; state.pending = []; state.summaries = []; state.counts = {};
-  state.contextNotes = []; state.sideSignature = null;
-  renderActivity();
+  state.contextNotes = []; state.sideSignature = null; state.activeThread = null;
+  renderQuestionsCount(); renderPanel();
   renderTree();
   renderTabs();
   $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
@@ -1305,37 +1281,8 @@ function renderActivity() {
   });
 }
 
-$('#panel-content').addEventListener('click', async e => {
-  if (state.panel === 'activity') return;
-  const target = e.target.closest('button'); if (!target) return;
-  if (target.id === 'add-context' || target.dataset.reply) return postPanelForm(target);
-  if (target.dataset.scope) { state.threadsScope = target.dataset.scope; renderPanel(); return; }
-  if (target.dataset.filter) { state.threadFilter = target.dataset.filter; renderPanel(); return; }
-  if (target.dataset.thread) {
-    const thread = state.threads.find(t => t.id === target.dataset.thread);
-    if (!thread) return;
-    await openThread(thread);
-    return;
-  }
-  if (target.hasAttribute('data-back-threads')) { state.activeThread = null; showPanel('threads'); updateUrl(); return; }
-  if (target.dataset.reattach) { openComposer(null, target.dataset.reattach); return; }
-  if (target.hasAttribute('data-retarget')) { openComposer(null, state.anchor.thread, state.anchor.text); return; }
-  if (target.hasAttribute('data-close-composer')) {
-    if (state.anchor && !state.anchor.thread) draftsByTarget.clear(state.anchor.key, draftsByTarget.get(state.anchor.key));
-    state.activeThread = state.anchor?.thread || null;
-    state.anchor = null;
-    renderPanel();
-    return;
-  }
-  if (target.id === 'post-comment') return submitAnchor();
-  if (target.dataset.status) {
-    try {
-      await api('/api/threads/' + state.activeThread + '/' + target.dataset.status, { method: 'POST', body: '{}' });
-      await refreshSide();
-    } catch (error) { notice(error.message, 'error'); }
-    return;
-  }
-
+$('#panel-content').addEventListener('click', e => {
+  if (e.target.id === 'add-context') void postContext(e.target);
 });
 
 async function loadProject() {

@@ -76,10 +76,11 @@ State lives in ignored `.commonroom/state.json`, while source files remain in th
 
 ## Frontend development
 
-The frontend is moving to React and TypeScript in small steps (#72). Vite handles TSX. Run `npm run typecheck` separately to check the strict TypeScript files in `src`. The Activity grouping helpers in `src/activity.js` opt into checking with JSDoc so the Node tests can still import them directly.
+The frontend is moving to React and TypeScript in small steps (#72). Vite handles TSX. Run `npm run typecheck` separately to check the strict TypeScript files in `src`. The Activity and Threads helpers in `src/activity.js` and `src/threads.js` opt into checking with JSDoc so the Node tests can still import them directly.
 
 - `src/main.js` owns the current project, navigation, Monaco models, polling and stale-response checks. It passes the active panel and a selection callback to `src/panel-tabs.tsx`.
-- React owns the children of `.panel-tabs` for the lifetime of the page. When Activity is visible, `src/activity-panel.tsx` owns a dedicated mount inside `#panel-content`. It receives the current workspace data and action callbacks. Updates reuse the same root and keyed rows. Unmount it before the legacy Threads or Context renderer replaces panel content.
+- React owns the children of `.panel-tabs` for the lifetime of the page. Activity and Threads each use a dedicated mount inside `#panel-content`. Updates reuse the same root and keyed rows. Unmount the previous panel before switching to a different root or the legacy Context renderer.
+- `src/threads-panel.tsx` renders the inbox, messages and composer. It observes visible replies, restores scroll per conversation and filter, and shares timestamps with Activity. The workspace retains drafts by project and target and only clears the submitted snapshot.
 - `src/sidebar-api.ts` describes the four sidebar read responses and uses the existing request helper. These are compile-time contracts. Keep them in sync with the server routes.
 
 Run `npm test` for the Node suite. For browser regressions, run `npx playwright install chromium` once, then `npm run test:browser`. Alternatively, use `PLAYWRIGHT_CHANNEL=chrome npm run test:browser` with an installed Chrome. Playwright builds the production frontend and starts a separate loopback server per test with a temporary project, dashboard configuration and state file. No running dashboard is required.
