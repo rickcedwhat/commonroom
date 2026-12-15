@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activityPanel, describe, visibleEvents } from '../src/activity.js';
+import { historyEvents, summaryFiles, describe, visibleEvents } from '../src/activity.js';
 import { elapsed, timestamp } from '../src/time.js';
 
 test('relative time uses elapsed minute and day boundaries, with exact seconds available', () => {
@@ -23,20 +23,25 @@ test('historical replies keep the recorded location even when the thread moves o
   assert.deepEqual(describe({ kind: 'review', actor: 'Cedrick', path: 'tests/a.ts' }), ['a.ts', 'Reviewed by Cedrick · tests']);
 });
 
-test('summary controls match visible members and keep unavailable history inert', () => {
+test('summaries can only review paths fully covered by visible members', () => {
   const edit = { kind: 'edit', id: 'one', actor: 'Codex', path: 'a.ts', afterHash: 'hash' };
   const unknown = { ...edit, actor: 'Unknown', id: 'two' };
   const summaries = [{ id: 'group', title: 'Work', actor: 'Codex', eventIds: ['one', 'two'], events: [edit, unknown] }];
-  const events = [{ kind: 'reply', threadId: 'gone', path: 'a.ts', id: 't' }];
-  const state = { events, summaries, pending: [edit, unknown], showHistory: true, threads: [], tree: [] };
-  assert.deepEqual(visibleEvents(state.pending, summaries)[0].events, [edit]);
-  const render = (...keys) => activityPanel(state, new Set(keys), String);
-  assert.doesNotMatch(render().split('activity-summary-files')[0], /data-review-ids/);
-  assert.doesNotMatch(render(), /data-event-thread|data-activity-path|activity-chevron/);
-  assert.match(render(), /aria-expanded="true"/);
-  state.pending = [edit];
-  assert.match(render('review:group'), /data-review-ids="one"/);
-  assert.doesNotMatch(render('review:group'), /activity-summary-files/);
+  const [group, standalone] = visibleEvents([edit, unknown], summaries);
+  assert.deepEqual(group.events, [edit]);
+  assert.equal(standalone, unknown);
+  const pending = new Map([['a.ts', [edit, unknown]]]);
+  assert.deepEqual(summaryFiles(group.events, pending, true).reviewable, []);
+  pending.set('a.ts', [edit]);
+  assert.deepEqual(summaryFiles(group.events, pending, true).reviewable, [edit]);
+  assert.deepEqual(summaryFiles(group.events, pending, false).reviewable, []);
+});
+
+test('history includes older members once and excludes pending members', () => {
+  const [old, recent, pending] = ['old', 'recent', 'pending'].map(id => ({ id }));
+  const summary = { eventIds: ['old', 'recent', 'pending'], events: [old, recent, pending] };
+  assert.deepEqual(historyEvents([recent, pending], [pending], [summary]), [recent, old]);
+  assert.deepEqual(historyEvents([pending], [pending], [summary]), []);
 });
 
 test('timestamp identity follows the owning record across updates and duplicate times', () => {
