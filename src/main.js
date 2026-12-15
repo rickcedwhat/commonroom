@@ -1,12 +1,14 @@
+import { confirmAction } from './confirm.js';
 import { mountPanelTabs } from './panel-tabs.tsx';
 import { readSidebar } from './sidebar-api.ts';
 import { mountActivity } from './activity-panel.tsx';
-import { timestamp, installTimes } from './time.js';
+import { mountThreads } from './threads-panel.tsx';
+import { installTimes } from './time.js';
 import { folderChain, installBreadcrumbs } from './explorer.js';
 import { installTabMenu, revealActiveTab, tabParents } from './tabs.js';
 import { draftStore } from './drafts.js';
 import { recoveryDialog } from './recovery.js';
-import { isAgentReply, threadStatus, pendingRequest, threadViews, panelDrafts } from './threads.js';
+import { isAgentReply, pendingRequest, panelDrafts } from './threads.js';
 import * as monaco from 'monaco-editor';
 import EditorWorker from '../node_modules/monaco-editor/esm/vs/editor/editor.worker.js?worker';
 import TsWorker from '../node_modules/monaco-editor/esm/vs/language/typescript/ts.worker.js?worker';
@@ -14,6 +16,9 @@ import JsonWorker from '../node_modules/monaco-editor/esm/vs/language/json/json.
 import CssWorker from '../node_modules/monaco-editor/esm/vs/language/css/css.worker.js?worker';
 import HtmlWorker from '../node_modules/monaco-editor/esm/vs/language/html/html.worker.js?worker';
 import './style.css';
+import './explorer.css';
+import { mountFileTree } from './file-tree';
+import { mountProjectLinks } from './project-links';
 
 self.MonacoEnvironment = { getWorker(_, label) {
   if (label === 'typescript' || label === 'javascript') return new TsWorker();
@@ -31,7 +36,7 @@ const state = {
   file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], contextNotes: [],
   panel: 'activity', panelOpen: true, threadFilter: 'open', threadsScope: 'all', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
-  reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: true, conflict: false, tabs: [], openRequestId: 0,
+  reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
 };
 const collapsedActivity = new Set();
 const $ = selector => document.querySelector(selector);
@@ -65,7 +70,7 @@ $('#app').innerHTML = `
       <button id="questions-shortcut" class="top-action" type="button"><span id="question-count" title="Project questions">Questions</span></button>
     </header>
     <div class="work-area">
-      <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span class="explorer-head-actions"><span id="file-count"></span><button id="collapse-folders" disabled type="button" aria-label="Collapse All" title="Collapse All"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><path d="M2 11V2h9"/><rect x="5" y="5" width="9" height="9" rx="1"/><path d="M7 9.5h5"/></svg></button><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
+      <aside class="explorer"><div class="explorer-head"><span>Explorer</span><span class="explorer-head-actions"><button id="collapse-folders" disabled type="button" aria-label="Collapse All" title="Collapse All"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><path d="M2 11V2h9"/><rect x="5" y="5" width="9" height="9" rx="1"/><path d="M7 9.5h5"/></svg></button><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div class="tree-heading"><span id="tree-project"></span><span id="file-count"></span></div><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="project-links"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
       <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
       <main class="main-area">
         <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"><div class="tab-region pinned-tabs" role="presentation"></div><div class="tab-region regular-tabs" role="presentation"></div></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
@@ -223,6 +228,7 @@ async function findDrafts() {
   if (project === state.project) draftCount();
 }
 function discardRecovery(item) {
+  if (state.project !== item.project) throw new Error('The project changed. Open recovery again.');
   if (!drafts.discard(item)) throw new Error('This draft changed in another window. Refresh before continuing.');
   recoverable = recoverable.filter(other => other.id !== item.id);
   draftCount();
@@ -238,7 +244,7 @@ function checkTarget(item) {
   return tab;
 }
 const recovery = recoveryDialog({
-  monaco, language: fileLanguage, discard: discardRecovery,
+  monaco, language: fileLanguage, discard: discardRecovery, isCurrent: item => state.project === item.project,
   remember(item, disk, content) {
     resultFailed = !results.save({ project: item.project, path: item.path, base: disk.content, hash: disk.hash, content, merge: true });
     return !resultFailed;
@@ -329,6 +335,7 @@ function missingLocation(message) {
   notice(message);
 }
 function revealFolder(path) {
+  $('#back-to-files')?.click();
   const tree = $('#file-tree');
   const folders = new Map([...tree.querySelectorAll('[data-folder]')].map(el => [el.dataset.folder, el]));
   const chain = folderChain(path);
@@ -338,7 +345,7 @@ function revealFolder(path) {
   }
   if (window.matchMedia('(max-width: 900px)').matches) $('.explorer').classList.add('mobile-open');
   setFolders(chain, true);
-  for (const parent of chain) folders.get(parent).open = true;
+  renderTree();
   const row = folders.get(path).querySelector('summary');
   row.focus({ preventScroll: true });
   row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -346,7 +353,7 @@ function revealFolder(path) {
 $('#collapse-folders').onclick = () => {
   const folders = [...document.querySelectorAll('#file-tree [data-folder]')];
   setFolders(folders.map(folder => folder.dataset.folder), false);
-  for (const folder of folders) folder.open = false;
+  renderTree();
   $('#file-tree').scrollTop = 0;
 };
 window.addEventListener('storage', event => {
@@ -354,36 +361,21 @@ window.addEventListener('storage', event => {
   folderStates = readFolderStates();
   renderTree();
 });
-function pendingEvents() {
-  return state.pending;
-}
+const drawFiles = mountFileTree($('#file-tree'));
+const drawLinks = mountProjectLinks($('#project-links'), message => notice(message, 'error'));
 function renderTree() {
-  const tree = $('#file-tree');
-  const scrollTop = tree.scrollTop;
-  const focusedFile = tree.contains(document.activeElement) ? document.activeElement.closest('[data-file]')?.dataset.file : null;
-  const focusedFolder = tree.contains(document.activeElement) ? document.activeElement.closest('[data-folder]')?.dataset.folder : null;
-  const changed = new Set(pendingEvents().map(e => e.path));
-  function node(item, depth) {
-    if (item.type === 'directory') return `<details class="folder" data-folder="${escapeHtml(item.path)}" ${folderStates.has(item.path) ? folderStates.get(item.path) ? 'open' : '' : depth < 2 ? 'open' : ''}><summary style="--depth:${depth}"><span class="folder-icon">▾</span>${escapeHtml(item.name)}</summary>${(item.children || []).map(child => node(child, depth + 1)).join('')}</details>`;
-    return `<button class="tree-file ${item.path === state.file ? 'active' : ''}" data-file="${escapeHtml(item.path)}" style="--depth:${depth}" title="${escapeHtml(item.path)}"><span class="tree-file-name">${escapeHtml(item.name)}</span>${changed.has(item.path) ? '<span class="change-dot" aria-label="Changed since review"></span>' : ''}</button>`;
-  }
-  tree.innerHTML = state.tree.map(item => node(item, 0)).join('');
-  const projectId = state.project;
-  for (const folder of tree.querySelectorAll('details.folder')) {
-    const initiallyOpen = folder.open;
-    let firstToggle = true;
-    folder.addEventListener('toggle', () => {
-      if (!folder.isConnected || projectId !== state.project) return;
-      if (firstToggle && folder.open === initiallyOpen) { firstToggle = false; return; }
-      firstToggle = false;
-      if (folderStates.get(folder.dataset.folder) !== folder.open) setFolders([folder.dataset.folder], folder.open);
-    });
-  }
-  tree.scrollTop = scrollTop;
-  if (focusedFile) [...tree.querySelectorAll('[data-file]')].find(el => el.dataset.file === focusedFile)?.focus({ preventScroll: true });
-  else if (focusedFolder) [...tree.querySelectorAll('[data-folder]')].find(el => el.dataset.folder === focusedFolder)?.querySelector('summary')?.focus({ preventScroll: true });
-  $('#collapse-folders').disabled = !tree.querySelector('[data-folder]');
-  $('#file-count').textContent = countFiles(state.tree);
+  drawFiles({
+    entries: state.tree, current: state.file, folders: folderStates,
+    pending: new Set(state.pending.map(event => event.path).filter(Boolean)),
+    toggle(path, open) { setFolders([path], open); renderTree(); },
+  });
+  drawLinks(state.project);
+  $('#collapse-folders').disabled = !$('#file-tree [data-folder]');
+  const projectName = state.projects.find(p => p.id === state.project)?.name || state.project;
+  $('#tree-project').textContent = projectName;
+  $('#tree-project').title = projectName;
+  const count = countFiles(state.tree);
+  $('#file-count').textContent = count + (count === 1 ? ' file' : ' files');
   $('#branch').textContent = state.branch ? `⎇ ${state.branch}` : '';
 }
 function unreadReplies(thread) {
@@ -397,154 +389,208 @@ function renderQuestionsCount() {
   const unread = state.threads.filter(t => unreadReplies(t).length).length;
   $('#question-count').textContent = requests ? 'Needs you ' + requests : unread ? 'Unread ' + unread : 'Threads';
 }
-const replyObserver = new IntersectionObserver(entries => {
-  if (!state.panelOpen || state.panel !== 'threads' || document.hidden) return;
-  const thread = state.threads.find(t => t.id === state.activeThread);
-  if (!thread) return;
-  for (const { target, isIntersecting, intersectionRect } of entries) {
-    if (!isIntersecting || !intersectionRect.height || !target.isConnected) continue;
-    const message = thread.messages.find(m => m.id === target.dataset.unread);
-    if (!message) continue;
-    storageSet(readKey(thread, message), '1');
-    replyObserver.unobserve(target);
-    target.querySelector('.new-reply')?.remove();
-  }
-  renderQuestionsCount();
-}, { root: $('#panel-content') });
-function observeReplies() {
-  replyObserver.disconnect();
-  if (state.panelOpen && !document.hidden) {
-    for (const node of document.querySelectorAll('#panel-content [data-unread]')) replyObserver.observe(node);
-  }
-}
-document.addEventListener('visibilitychange', observeReplies);
-
 const draftsByTarget = panelDrafts();
 const submitting = new Set();
 const draftKey = (kind, ...target) => JSON.stringify([state.project, kind, ...target]);
 const threadScroll = new Map();
-const listKey = () => draftKey('list', state.threadFilter, state.threadsScope, state.threadsScope === 'file' ? state.file : '');
-function badge(thread) {
-  const status = threadStatus(thread);
-  return `<span class="thread-badge ${status === 'Answered' ? 'answered' : status === 'Resolved' ? 'resolved' : ''}">${status}</span>`;
+let threadsRoot = null;
+let replySent = 0;
+
+function markRead(thread, messages) {
+  if (!state.panelOpen || state.panel !== 'threads' || thread.projectId !== state.project ||
+      thread.id !== state.activeThread || document.hidden) return;
+  for (const message of messages) storageSet(readKey(thread, message), '1');
+  renderQuestionsCount();
+  renderThreads();
 }
-function locationLabel({ path, anchor }) {
-  if (anchor.uncertain) return escapeHtml(path) + ' · Needs reattachment';
-  const label = anchor.kind === 'symbol' ? anchor.symbol : anchor.kind === 'range' ? `L${anchor.line}–${anchor.endLine}` : `L${anchor.line}`;
-  return escapeHtml(path + ' · ' + label);
+
+function renderThreads() {
+  if (!threadsRoot) return;
+  const { project, threads, activeThread, file, anchor } = state;
+  const replyKey = id => JSON.stringify([project, 'reply', id]);
+  threadsRoot.render({
+    project, file, threads, visible: state.panelOpen, selected: activeThread,
+    scope: state.threadsScope, filter: state.threadFilter, scroll: threadScroll,
+    unread: unreadReplies, onRead: markRead, onPreview: syncThreadPreview,
+    draft: anchor && { ...anchor }, replySent,
+    replyDraft: id => draftsByTarget.get(replyKey(id))?.['reply-input'] || '',
+    posting: submitting.has(activeThread ? replyKey(activeThread) : anchor?.key),
+    changingStatus: submitting.has(draftKey('status', activeThread)),
+    deleting: submitting.has(draftKey('delete', activeThread)),
+    onDelete: deleteDiscussion,
+    onFilter(filter) { state.threadFilter = filter; renderThreads(); },
+    onScope(scope) { state.threadsScope = scope; renderThreads(); },
+    onOpen: openThread,
+    onBack() { state.activeThread = null; showPanel('threads'); updateUrl(); },
+    onStatus: changeThreadStatus,
+    onReattach: id => openComposer(null, id),
+    onReplyText(id, text) {
+      draftsByTarget.set(replyKey(id), { 'reply-input': text });
+      renderThreads();
+    },
+    onReply: id => postReply(project, id, replyKey(id)),
+    onChoice(choice) {
+      if (anchor && state.anchor === anchor) { anchor.choice = choice; renderThreads(); }
+    },
+    onComment(text) {
+      if (!anchor || state.anchor !== anchor) return;
+      draftsByTarget.set(anchor.key, { 'comment-input': text });
+      anchor.text = text;
+      renderThreads();
+    },
+    onRetarget() { if (anchor) openComposer(null, anchor.thread, anchor.text); },
+    async onDiscard() {
+      if (!anchor || state.anchor !== anchor || submitting.has(anchor.key)) return;
+      const draft = draftsByTarget.get(anchor.key);
+      if (!anchor.thread && anchor.text && !await confirmAction({
+        title: 'Discard comment draft?', path: anchor.file,
+        detail: 'Your unsent comment will be lost.', action: 'Discard draft',
+      })) return;
+      if (project !== state.project || state.anchor !== anchor || submitting.has(anchor.key)) return;
+      if (!anchor.thread && !draftsByTarget.clear(anchor.key, draft)) return;
+      state.activeThread = anchor.thread;
+      state.anchor = null;
+      renderThreads();
+      updateUrl();
+    },
+    onPost: submitAnchor,
+  });
 }
-function threadCard(thread) {
-  const first = pendingRequest(thread) || thread.messages[0];
-  const last = thread.messages.at(-1);
-  const draft = draftsByTarget.get(draftKey('reply', thread.id))?.['reply-input'];
-  const preview = draft ? 'Draft · ' + draft : first === last ? 'Asked by ' + first.author : last.author + ' · ' + last.text;
-  return `<div class="timed-card"><button class="thread-card" data-thread="${thread.id}">
-    <span class="thread-card-top">${unreadReplies(thread).length ? '<span class="unread-dot" aria-label="Unread" title="Unread"></span>' : ''}
-      <small title="${locationLabel(thread)}">${locationLabel(thread)}</small>
-    </span>
-    <strong>${escapeHtml(first.text)}</strong>
-    <span class="thread-card-top">${badge(thread)}<small class="${draft ? 'draft-text' : ''}">${escapeHtml(preview)}</small>
-      ${thread.messages.length > 1 ? '<span>' + thread.messages.length + ' msgs</span>' : ''}</span></button>${timestamp(last.createdAt, `thread:${thread.id}`)}</div>`;
-}
-function renderThreadList() {
-  const project = state.threadsScope === 'all' || !state.file;
-  const views = threadViews(state.threads, project ? null : state.file, t => unreadReplies(t).length);
-  const labels = { open: 'Open', needs: 'Needs you', unread: 'Unread', resolved: 'Resolved' };
-  const filters = Object.entries(views).map(([key, rows]) =>
-    `<button id="filter-${key}" data-filter="${key}" aria-pressed="${state.threadFilter === key}">${labels[key]}${rows.length ? ' ' + rows.length : ''}</button>`).join('');
-  const rows = views[state.threadFilter];
-  const groups = [['Needs your reply', rows.filter(pendingRequest)], ['Other conversations', rows.filter(t => !pendingRequest(t))]];
-  const content = groups.map(([label, threads]) => threads.length ?
-    (groups[0][1].length && state.threadFilter !== 'needs' ? `<div class="thread-group">${label} · ${threads.length}</div>` : '') + threads.map(threadCard).join('') : '').join('');
-  return `${renderComposer()}<div class="inbox-head"><div class="inbox-scope"><strong>Threads</strong><div>
-    <button id="scope-all" data-scope="all" aria-pressed="${project}">Project</button>
-    <button id="scope-file" data-scope="file" aria-pressed="${!project}" ${state.file ? '' : 'disabled'}>Current file</button></div></div>
-    <div class="thread-filters">${filters}</div></div>
-    <div class="inbox-list" data-scroll-key="${escapeHtml(listKey())}">${content || '<div class="empty-panel">No matching threads.</div>'}</div>`;
-}
-function renderThreadDetail(thread) {
-  const resolved = thread.status === 'resolved';
-  const unread = new Set(unreadReplies(thread));
-  return `<div class="thread-detail">
-    <div class="detail-head"><div class="thread-actions"><button class="back-button" data-back-threads>‹ Threads</button>
-      ${badge(thread)}<button class="secondary-button" data-status="${resolved ? 'reopen' : 'resolve'}">${resolved ? 'Reopen' : 'Resolve'}</button></div>
-    ${thread.anchor.uncertain ? `<div class="thread-location">${locationLabel(thread)}</div>` :
-      `<button class="back-button" data-thread="${thread.id}">${locationLabel(thread)} ↗</button>`}
-    <details class="anchor-menu" ${thread.anchor.uncertain ? 'open' : ''}><summary>Anchor</summary>
-    ${thread.anchor.uncertain ? `<pre class="anchor-preview">${escapeHtml(thread.anchor.snippet)}</pre>` : ''}
-    <button class="back-button" data-reattach="${thread.id}">Reattach to editor selection</button></details></div>
-    <div class="messages" data-scroll-key="${escapeHtml(draftKey('detail', thread.id))}">
-    ${thread.messages.map(m => `<div class="message" ${unread.has(m) ? `data-unread="${m.id}"` : ''}>
-      <div class="message-meta"><strong>${escapeHtml(m.author)}</strong>${unread.has(m) ? '<span class="new-reply">Unread</span>' : ''}${timestamp(m.createdAt, `message:${thread.id}:${m.id}`)}</div>
-      <p>${escapeHtml(m.text)}</p>${m.chatId ? `<small>Linked to Codex chat ${escapeHtml(m.chatId.slice(0, 8))}</small>` : ''}</div>`).join('')}</div>
-    ${resolved ? '' : `<div class="reply-box"><textarea aria-label="Reply" id="reply-input" placeholder="Write a reply…"></textarea>
-    <div class="thread-actions"><small>⌘/Ctrl + Enter</small><button class="primary-button" data-reply="${thread.id}">Reply</button></div></div>`}</div>`;
-}
-function formKey(input) {
-  if (input.id === 'reply-input') return draftKey('reply', state.activeThread);
-  if (input.id === 'comment-input') return state.anchor.key;
-  return draftKey('context');
-}
-function restoreForms(panel) {
-  for (const input of panel.querySelectorAll('#reply-input,#comment-input,#context-title,#context-text')) {
-    const key = formKey(input);
-    input.dataset.draftKey = key;
-    input.value = draftsByTarget.get(key)?.[input.id] ?? input.value;
-    if (input.id === 'comment-input') state.anchor.text = input.value;
-    const submit = input.closest('.reply-box,.context-composer,.composer')?.querySelector('.primary-button');
-    if (submit) submit.disabled = submitting.has(key);
+
+async function postReply(project, id, key) {
+  const fields = draftsByTarget.get(key);
+  const text = fields?.['reply-input']?.trim();
+  if (project !== state.project || !text || submitting.has(key) || submitting.has(draftKey('delete', id))) return;
+  submitting.add(key);
+  renderThreads();
+  try {
+    await api('/api/threads/' + id + '/reply', { method: 'POST', body: JSON.stringify({ text }) });
+    draftsByTarget.clear(key, fields);
+    if (project !== state.project) return;
+    await refreshSide();
+    if (project === state.project && id === state.activeThread) replySent++;
+  } catch (error) {
+    if (project === state.project) notice(error.message, 'error');
+  } finally {
+    submitting.delete(key);
+    if (project === state.project) renderThreads();
   }
 }
-async function postPanelForm(button) {
-  const input = button.dataset.reply ? $('#reply-input') : $('#context-text');
-  const key = input.dataset.draftKey;
+
+async function deleteDiscussion(thread, message) {
+  const { projectId: project, id, revision, messages } = thread;
+  const key = draftKey('delete', id);
+  const replyKey = draftKey('reply', id);
+  const draft = draftsByTarget.get(replyKey);
+  const count = messages.length;
+  const whole = !message || count === 1;
+  const current = () => state.project === project && state.panel === 'threads' && state.activeThread === id &&
+    state.threads.find(t => t.id === id)?.revision === revision && !submitting.has(replyKey) &&
+    !submitting.has(draftKey('status', id)) && (!whole || draftsByTarget.get(replyKey) === draft);
+  if (!current() || submitting.has(key)) return;
+  if (!revision) return notice('Refresh Commonroom before deleting comments.', 'error');
+  const remaining = count - 1;
+  const opening = message === messages[0] && !thread.openingDeleted;
+  const detail = !message
+    ? `Permanently delete this thread and ${count === 1 ? 'its only comment' : 'all ' + count + ' comments'}.`
+    : whole ? 'This is the only comment. Deleting it permanently removes the thread too.'
+    : `Permanently delete this ${opening ? 'opening ' : ''}comment. Keep the thread and ${remaining} other comment${remaining === 1 ? '' : 's'}.`;
+  const preview = (message || messages[0]).text;
+  const accepted = await confirmAction({
+    title: message ? 'Delete comment?' : 'Delete thread?',
+    path: thread.path,
+    detail: detail + (whole && draft?.['reply-input'] ? ' Your unsent reply will also be discarded.' : ''),
+    quote: preview.length > 180 ? preview.slice(0, 180) + '…' : preview,
+    action: message ? 'Delete comment' : 'Delete thread',
+  });
+  if (!accepted || project !== state.project) return;
+  if (!current()) return notice('The discussion changed. Review it before deleting.', 'error');
+  submitting.add(key);
+  renderThreads();
+  try {
+    const result = await api('/api/threads/' + encodeURIComponent(id) + '/delete', {
+      method: 'POST', body: JSON.stringify({ project, revision, scope: message ? 'message' : 'thread', messageId: message?.id }),
+    });
+    if (result.threadDeleted) draftsByTarget.clear(replyKey, draft);
+    if (state.project !== project) return;
+    if (result.threadDeleted && state.activeThread === id) {
+      state.activeThread = null;
+      updateUrl();
+    }
+    for (const removed of result.threadDeleted ? messages : [message]) {
+      try { localStorage.removeItem(readKey(thread, removed)); } catch { /* Read markers are optional. */ }
+    }
+    notice(result.threadDeleted ? 'Thread deleted.' : 'Comment deleted.');
+  } catch (error) {
+    if (project === state.project) notice(error.message, 'error');
+  } finally {
+    try {
+      if (project === state.project) await refreshSide();
+    } catch {
+      if (project === state.project) notice('Could not refresh the discussion. Reload to see the latest comments.', 'error');
+    } finally {
+      submitting.delete(key);
+      if (project === state.project) renderThreads();
+    }
+  }
+}
+
+async function changeThreadStatus(thread) {
+  const key = draftKey('status', thread.id);
+  if (thread.projectId !== state.project || submitting.has(key) || submitting.has(draftKey('delete', thread.id))) return;
+  submitting.add(key);
+  renderThreads();
+  try {
+    const action = thread.status === 'resolved' ? 'reopen' : 'resolve';
+    await api('/api/threads/' + thread.id + '/' + action, { method: 'POST', body: '{}' });
+    if (thread.projectId === state.project) await refreshSide();
+  } catch (error) {
+    if (thread.projectId === state.project) notice(error.message, 'error');
+  } finally {
+    submitting.delete(key);
+    if (thread.projectId === state.project) renderThreads();
+  }
+}
+
+function restoreContext(panel) {
+  const key = draftKey('context');
+  for (const input of panel.querySelectorAll('#context-title,#context-text')) {
+    input.dataset.draftKey = key;
+    input.value = draftsByTarget.get(key)?.[input.id] ?? '';
+  }
+  $('#add-context').disabled = submitting.has(key);
+}
+
+async function postContext(button) {
+  const key = draftKey('context');
   const fields = draftsByTarget.get(key);
-  const text = fields?.[input.id]?.trim();
+  const text = fields?.['context-text']?.trim();
   const title = fields?.['context-title']?.trim();
   const project = state.project;
-  if (submitting.has(key) || !text || (!button.dataset.reply && !title)) return;
+  if (submitting.has(key) || !text || !title) return;
   submitting.add(key);
   button.disabled = true;
   try {
-    if (button.dataset.reply) {
-      await api('/api/threads/' + button.dataset.reply + '/reply', { method: 'POST', body: JSON.stringify({ text }) });
-    } else {
-      await api('/api/context', { method: 'POST', body: JSON.stringify({ project, title, text }) });
-    }
+    await api('/api/context', { method: 'POST', body: JSON.stringify({ project, title, text }) });
     if (draftsByTarget.clear(key, fields)) {
       for (const el of document.querySelectorAll('[data-draft-key]')) if (el.dataset.draftKey === key) el.value = '';
     }
-    if (project === state.project) {
-      await refreshSide();
-      const messages = $('.messages');
-      if (messages && button.dataset.reply === state.activeThread) messages.scrollTop = messages.scrollHeight;
-    }
+    if (project === state.project) await refreshSide();
   } catch (error) { if (project === state.project) notice(error.message, 'error'); }
   finally {
     submitting.delete(key);
-    const current = document.getElementById(input.id);
-    if (current?.dataset.draftKey === key) current.closest('.reply-box,.context-composer').querySelector('.primary-button').disabled = false;
+    if (project === state.project && $('#add-context')) $('#add-context').disabled = false;
   }
 }
-function renderComposer() {
-  const draft = state.anchor;
-  if (!draft) return '';
-  const options = [['line', 'Line ' + draft.line]];
-  if (draft.endLine > draft.line) options.push(['range', `Lines ${draft.line}–${draft.endLine}`]);
-  for (const name of draft.symbols) options.push(['symbol:' + name, name]);
-  return `<div class="composer"><div class="composer-title"><strong>${draft.thread ? 'Reattach thread' : 'New comment'}</strong><button class="icon-button" data-close-composer aria-label="Discard comment" title="Discard comment">×</button></div>
-    <div class="field-label">Attach to ${escapeHtml(draft.file)}</div>
-    <div class="anchor-options">${options.map(([value,label]) => `<label><input type="radio" name="anchor" value="${escapeHtml(value)}" ${draft.choice === value ? 'checked' : ''}> ${escapeHtml(label)}</label>`).join('')}</div>
-    ${draft.thread ? '' : `<textarea id="comment-input" placeholder="Ask a question or leave feedback">${escapeHtml(draft.text)}</textarea>`}
-    <div class="composer-foot"><button class="back-button" data-retarget>Use current selection</button><button class="primary-button" id="post-comment" ${submitting.has(draft.key) ? 'disabled' : ''}>${draft.thread ? 'Reattach' : 'Post thread'}</button></div></div>`;
-}
+
 function renderPanel() {
   renderPanelTabs(state.panel);
   const panel = $('#panel-content');
   panel.setAttribute('aria-labelledby', 'panel-tab-' + state.panel);
-  const prior = panel.querySelector('[data-scroll-key]');
-  const anchorOpen = panel.querySelector('.anchor-menu')?.open;
-  if (prior) threadScroll.set(prior.dataset.scrollKey, prior.scrollTop);
+  if (state.panel !== 'threads' && threadsRoot) {
+    threadsRoot.unmount();
+    threadsRoot = null;
+  }
   panel.classList.toggle('inbox-layout', state.panel === 'threads');
   panel.classList.toggle('activity-layout', state.panel === 'activity');
   if (state.panel === 'activity') {
@@ -560,37 +606,33 @@ function renderPanel() {
   }
   activityRoot?.unmount();
   activityRoot = null;
-  const scrollTop = panel.scrollTop;
-  const active = panel.contains(document.activeElement) ? document.activeElement.closest('button') : null;
-  const focusKey = active && { id: active.id, thread: active.dataset.thread };
   if (state.panel === 'threads') {
-    const selected = state.threads.find(t => t.id === state.activeThread);
-    panel.innerHTML = selected ? renderThreadDetail(selected) : renderThreadList();
-    const list = panel.querySelector('[data-scroll-key]');
-    if (selected && prior?.dataset.scrollKey === list.dataset.scrollKey && anchorOpen !== undefined) {
-      panel.querySelector('.anchor-menu').open = anchorOpen;
+    if (!threadsRoot) {
+      const host = document.createElement('div');
+      host.className = 'threads-root';
+      panel.replaceChildren(host);
+      threadsRoot = mountThreads(host);
     }
-    list.scrollTop = threadScroll.get(list.dataset.scrollKey) ?? (selected ? list.scrollHeight : 0);
-    observeReplies();
-  } else {
-    panel.innerHTML = `<div class="panel-section-head"><div><h2>Shared context</h2><p>Project notes visible to you and agents</p></div></div>${state.contextNotes.slice().reverse().map(note => `<div class="context-card"><span class="context-label">${escapeHtml(note.author)} · ${stamp(note.createdAt)}</span><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.text)}</p></div>`).join('') || '<div class="empty-panel">No context notes yet. Add a decision, constraint, or project goal.</div>'}<div class="context-composer"><input id="context-title" maxlength="160" placeholder="Title, such as a decision or constraint" aria-label="Context note title"><textarea id="context-text" placeholder="What should you and the agents remember?" aria-label="Context note text"></textarea><button id="add-context" class="primary-button">Add context</button></div>`;
+    renderThreads();
+    return;
   }
-  restoreForms(panel);
+  const scrollTop = panel.scrollTop;
+  const focused = document.activeElement === $('#add-context');
+  panel.innerHTML = `<div class="panel-section-head"><div><h2>Shared context</h2><p>Project notes visible to you and agents</p></div></div>${state.contextNotes.slice().reverse().map(note => `<div class="context-card"><span class="context-label">${escapeHtml(note.author)} · ${stamp(note.createdAt)}</span><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.text)}</p></div>`).join('') || '<div class="empty-panel">No context notes yet. Add a decision, constraint, or project goal.</div>'}<div class="context-composer"><input id="context-title" maxlength="160" placeholder="Title, such as a decision or constraint" aria-label="Context note title"><textarea id="context-text" placeholder="What should you and the agents remember?" aria-label="Context note text"></textarea><button id="add-context" class="primary-button">Add context</button></div>`;
+  restoreContext(panel);
   syncThreadPreview();
   panel.scrollTop = scrollTop;
-  if (focusKey?.id) panel.querySelector(`#${CSS.escape(focusKey.id)}`)?.focus({ preventScroll: true });
-  else if (focusKey?.thread) [...panel.querySelectorAll('[data-thread]')].find(el => el.dataset.thread === focusKey.thread)?.focus({ preventScroll: true });
+  if (focused) $('#add-context').focus({ preventScroll: true });
 }
 function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); const list = $('#panel-content .activity-list'); if (list) list.scrollTop = 0; else $('#panel-content').scrollTop = 0; editor.layout(); }
-function hidePanel() { state.panelOpen = false; syncThreadPreview(); $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
+function hidePanel() { state.panelOpen = false; renderThreads(); syncThreadPreview(); $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
 let sideRequest = 0;
 async function refreshSide(renderExplorer = true, treeChanged = false) {
   const request = ++sideRequest;
   const projectId = state.project;
   const { threads, events, review, context } = await readSidebar(projectId, api);
   if (projectId !== state.project || request !== sideRequest) return;
-  const radio = document.activeElement?.name === 'anchor' ? document.activeElement.value : null;
-  const draftIds = ['comment-input', 'reply-input', 'context-title', 'context-text'];
+  const draftIds = ['context-title', 'context-text'];
   const focusedId = draftIds.includes(document.activeElement?.id) ? document.activeElement.id : null;
   const selection = focusedId ? { start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : null;
   const signature = JSON.stringify([projectId, threads, events, review, context]);
@@ -601,10 +643,16 @@ async function refreshSide(renderExplorer = true, treeChanged = false) {
   state.sideSignature = signature;
   state.counts = review.counts;
   if (state.undoId !== events.events[0]?.id) state.undoId = null;
+  const missing = state.activeThread || state.anchor?.thread;
+  if (missing && state.threads.some(t => t.id === missing) && !threads.threads.some(t => t.id === missing)) {
+    state.activeThread = null;
+    if (state.anchor?.thread === missing) state.anchor = null;
+    updateUrl();
+    notice('This thread is no longer available.');
+  }
   state.threads = threads.threads; state.events = events.events; state.summaries = events.summaries || []; state.contextNotes = context.notes;
   state.reviewedId = review.checkpoint?.id || ''; state.pending = review.pending || [];
   renderQuestionsCount(); renderPanel(); if (renderExplorer) renderTree(); renderDecorations(); refreshReviewDiff();
-  if (radio) [...document.querySelectorAll('input[name="anchor"]')].find(input => input.value === radio)?.focus({ preventScroll: true });
   if (focusedId && document.getElementById(focusedId)) { const input = document.getElementById(focusedId); input.focus(); input.setSelectionRange(selection.start, selection.end); }
 }
 let decorations = [];
@@ -649,6 +697,7 @@ document.addEventListener('click', event => {
 const previewLines = editor.createDecorationsCollection();
 let gutterLine = 0;
 let previewCard = null;
+let previewRange = '';
 function syncThreadPreview() {
   const list = $('.inbox-list');
   const model = editor.getModel();
@@ -672,7 +721,9 @@ function syncThreadPreview() {
       break;
     }
   }
-  if (card === previewCard) return;
+  const range = thread ? thread.anchor.line + ':' + thread.anchor.endLine : '';
+  if (card === previewCard && range === previewRange) return;
+  previewRange = range;
   previewCard?.classList.remove('thread-preview');
   previewCard = card;
   if (!card) { previewLines.clear(); return; }
@@ -969,6 +1020,7 @@ async function openThread(thread) {
   showPanel('threads');
   updateUrl();
 }
+let composerFocusRequest = 0;
 function openComposer(line = null, thread = null, text = '') {
   if (!state.file || !activeTab()?.model) return notice('Open a text file and select a target first.', 'error');
   const selection = editor.getSelection();
@@ -987,26 +1039,16 @@ function openComposer(line = null, thread = null, text = '') {
     draftsByTarget.clear(state.anchor.key, draftsByTarget.get(state.anchor.key));
     draftsByTarget.set(key, { 'comment-input': text });
   }
-  state.anchor = { key, file: state.file, content, line: start, endLine: end, symbols, choice: end > start ? 'range' : 'line', thread, text };
+  if (!thread) text = draftsByTarget.get(key)?.['comment-input'] ?? text;
+  state.anchor = { key, focusRequest: ++composerFocusRequest, file: state.file, content, line: start, endLine: end, symbols, choice: end > start ? 'range' : 'line', thread, text };
   state.activeThread = null;
   state.threadFilter = 'open';
   showPanel('threads');
-  $('#comment-input')?.focus();
 }
-$('#panel-content').addEventListener('change', e => {
-  if (state.anchor && e.target.name === 'anchor') state.anchor.choice = e.target.value;
-});
 $('#panel-content').addEventListener('input', e => {
   const key = e.target.dataset.draftKey;
   if (!key) return;
   draftsByTarget.set(key, { ...draftsByTarget.get(key), [e.target.id]: e.target.value });
-  if (state.anchor && e.target.id === 'comment-input') state.anchor.text = e.target.value;
-});
-$('#panel-content').addEventListener('keydown', e => {
-  if (e.target.id === 'reply-input' && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.isComposing) {
-    e.preventDefault();
-    $('[data-reply]')?.click();
-  }
 });
 async function submitAnchor() {
   const draft = state.anchor;
@@ -1014,7 +1056,7 @@ async function submitAnchor() {
   const submitted = draftsByTarget.get(draft.key);
   const text = draft.text.trim();
   submitting.add(draft.key);
-  $('#post-comment').disabled = true;
+  renderThreads();
   try {
     if (editor.getValue() !== draft.content) throw new Error('Code changed. Select the target and click Use current selection.');
     if (!await saveFile() || state.anchor !== draft || state.file !== draft.file) return;
@@ -1036,8 +1078,7 @@ async function submitAnchor() {
   } catch (error) { notice(error.message, 'error'); }
   finally {
     submitting.delete(draft.key);
-    const button = $('#post-comment');
-    if (button && state.anchor?.key === draft.key) button.disabled = false;
+    renderThreads();
   }
 }
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyM, () => openComposer());
@@ -1072,9 +1113,23 @@ async function closeTab(file, expectedProject = state.project) {
     if (state.saving || editor.getValue() !== state.savedContent) await saveFile();
   }
   if (expectedProject !== state.project) return;
+  if (!state.tabs.includes(tab) || tab.path !== file) return;
+  if (tab.model && tab.model.getValue() !== tab.savedContent) {
+    const { model, savedContent, hash } = tab;
+    const version = model.getVersionId();
+    if (!await confirmAction({
+      title: 'Discard unsaved changes?', path: file,
+      detail: 'Close this tab and discard its local edits. The file on disk stays unchanged.',
+      action: 'Discard changes',
+      returnTo: () => [...document.querySelectorAll('[data-tab]')].find(el => el.dataset.tab === file),
+    })) return;
+    if (state.project !== expectedProject || !state.tabs.includes(tab) || tab.path !== file ||
+        tab.model !== model || model.isDisposed() || model.getVersionId() !== version ||
+        tab.writing || tab.savedContent !== savedContent || tab.hash !== hash) {
+      return notice('The tab changed. Review it before closing.', 'error');
+    }
+  }
   const index = state.tabs.indexOf(tab);
-  if (index < 0) return;
-  if (tab.model && tab.model.getValue() !== tab.savedContent && !confirm(`Discard unsaved changes in ${file}?`)) return;
   drafts.clear(expectedProject, file);
   const wasActive = file === state.file;
   if (tab.loadPromise) state.openRequestId++;
@@ -1100,8 +1155,8 @@ $('#project-select').onchange = async e => {
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   state.tree = []; state.events = []; state.pending = []; state.summaries = []; state.counts = {};
-  state.contextNotes = []; state.sideSignature = null;
-  renderActivity();
+  state.contextNotes = []; state.sideSignature = null; state.activeThread = null;
+  renderQuestionsCount(); renderPanel();
   renderTree();
   renderTabs();
   $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
@@ -1137,12 +1192,37 @@ async function explorerMutation(action, path, newPath = '') {
     return;
   }
   if ((action === 'delete' || action === 'rename') && (affectedDirty(path) || state.saving)) { notice('Save or close unsaved tabs in this path first.', 'error'); return; }
-  if (action === 'delete' && !confirm(`Move ${path} to Commonroom Trash? You can undo this action.`)) return;
+  let revision;
+  if (action === 'delete') {
+    explorerMutationBusy = true;
+    try {
+      const preview = await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, path, action: 'trash-preview' }) });
+      if (projectId !== state.project) return;
+      revision = preview.revision;
+      const accepted = await confirmAction({
+        title: preview.directory ? 'Move folder to Trash?' : 'Move file to Trash?', path,
+        detail: (preview.directory ? 'The folder and all its contents' : 'The file') +
+          ' will move to Commonroom Trash. You can undo this action.' +
+          (preview.restricted ? ' Some contents are inaccessible and may change without detection. Cancel and restore read access to check everything first.' : ''),
+        action: 'Move to Trash',
+        returnTo: () => {
+          const row = [...document.querySelectorAll('#file-tree [data-file], #file-tree [data-folder]')]
+            .find(el => el.dataset.file === path || el.dataset.folder === path);
+          return preview.directory ? row?.querySelector('summary') : row;
+        },
+      });
+      if (!accepted || projectId !== state.project) return;
+      if (affectedDirty(path) || state.saving) return notice('Save or close unsaved tabs in this path first.', 'error');
+    } catch (error) {
+      if (projectId === state.project) notice(error.message, 'error');
+      return;
+    } finally { explorerMutationBusy = false; }
+  }
   explorerMutationBusy = true;
   const protectEditor = action === 'delete' || action === 'rename';
   if (protectEditor) editor.updateOptions({ readOnly: true });
   try {
-    const result = await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, action, path, newPath }) });
+    const result = await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, action, path, newPath, revision }) });
     if (projectId !== state.project) return;
     if (action === 'rename') {
       const moved = value => pathWithin(value, path) ? `${newPath}${value.slice(path.length)}` : value;
@@ -1206,13 +1286,28 @@ $('#explorer-form').addEventListener('submit', async event => {
   explorerAction = null; $('#explorer-form').classList.add('hidden');
   await explorerMutation(action, action === 'rename' ? path : destination, destination);
 });
+$('#explorer-menu').addEventListener('keydown', event => {
+  const buttons = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
+  const index = buttons.indexOf(event.target);
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    const { path, type } = event.currentTarget.dataset;
+    closeExplorerMenu();
+    const row = [...document.querySelectorAll('#file-tree [data-file], #file-tree [data-folder]')]
+      .find(el => el.dataset.file === path || el.dataset.folder === path);
+    (type === 'directory' ? row?.querySelector('summary') : row || $('#explorer-add'))?.focus();
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+  }
+});
 $('#file-tree').addEventListener('contextmenu', event => {
   const file = event.target.closest('[data-file]'), folder = event.target.closest('[data-folder]');
   event.preventDefault(); showExplorerMenu(event.clientX, event.clientY, file?.dataset.file || folder?.dataset.folder || '', file ? 'file' : folder ? 'directory' : 'root');
 });
 document.addEventListener('click', event => { if (!event.target.closest('#explorer-menu, #explorer-add')) closeExplorerMenu(); });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.defaultPrevented) return;
+  if (event.key !== 'Escape' || event.defaultPrevented || $('dialog[open]')) return;
   if (!$('#explorer-menu').classList.contains('hidden')) closeExplorerMenu();
   else if (explorerAction) $('#explorer-cancel').click();
   else if ($('.explorer').classList.contains('mobile-open')) {
@@ -1305,37 +1400,8 @@ function renderActivity() {
   });
 }
 
-$('#panel-content').addEventListener('click', async e => {
-  if (state.panel === 'activity') return;
-  const target = e.target.closest('button'); if (!target) return;
-  if (target.id === 'add-context' || target.dataset.reply) return postPanelForm(target);
-  if (target.dataset.scope) { state.threadsScope = target.dataset.scope; renderPanel(); return; }
-  if (target.dataset.filter) { state.threadFilter = target.dataset.filter; renderPanel(); return; }
-  if (target.dataset.thread) {
-    const thread = state.threads.find(t => t.id === target.dataset.thread);
-    if (!thread) return;
-    await openThread(thread);
-    return;
-  }
-  if (target.hasAttribute('data-back-threads')) { state.activeThread = null; showPanel('threads'); updateUrl(); return; }
-  if (target.dataset.reattach) { openComposer(null, target.dataset.reattach); return; }
-  if (target.hasAttribute('data-retarget')) { openComposer(null, state.anchor.thread, state.anchor.text); return; }
-  if (target.hasAttribute('data-close-composer')) {
-    if (state.anchor && !state.anchor.thread) draftsByTarget.clear(state.anchor.key, draftsByTarget.get(state.anchor.key));
-    state.activeThread = state.anchor?.thread || null;
-    state.anchor = null;
-    renderPanel();
-    return;
-  }
-  if (target.id === 'post-comment') return submitAnchor();
-  if (target.dataset.status) {
-    try {
-      await api('/api/threads/' + state.activeThread + '/' + target.dataset.status, { method: 'POST', body: '{}' });
-      await refreshSide();
-    } catch (error) { notice(error.message, 'error'); }
-    return;
-  }
-
+$('#panel-content').addEventListener('click', e => {
+  if (e.target.id === 'add-context') void postContext(e.target);
 });
 
 async function loadProject() {
@@ -1461,6 +1527,12 @@ async function init() {
     renderProjects(); await loadProject();
     const linked = state.threads.find(t => t.id === qs.get('thread'));
     if (linked) await openThread(linked);
+    else if (qs.get('thread')) {
+      state.activeThread = null;
+      updateUrl();
+      showPanel('threads');
+      notice('This thread is no longer available.');
+    }
     setInterval(pollWorkspace, 3000);
   } catch (error) { notice(error.message, 'error'); }
 }

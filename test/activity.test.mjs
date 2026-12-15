@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { historyEvents, summaryFiles, describe, visibleEvents } from '../src/activity.js';
-import { elapsed, timestamp } from '../src/time.js';
+import { elapsed, timeParts } from '../src/time.js';
 
 test('relative time uses elapsed minute and day boundaries, with exact seconds available', () => {
   const now = Date.parse('2026-12-15T00:00:01Z');
@@ -10,9 +10,9 @@ test('relative time uses elapsed minute and day boundaries, with exact seconds a
   for (const [age, unit, n] of [[59999, 'second', 59], [60000, 'minute', 1], [86399999, 'hour', 23], [86400000, 'day', 1]]) {
     assert.equal(elapsed(ago(age), now), formatted(unit, n));
   }
-  assert.notEqual(timestamp(ago(61000)), timestamp(ago(62000)));
-  assert.equal(timestamp('bad'), '');
-  assert.equal(timestamp(undefined), '');
+  assert.notEqual(timeParts(ago(61000)).full, timeParts(ago(62000)).full);
+  assert.equal(timeParts('bad'), null);
+  assert.equal(timeParts(undefined), null);
 });
 
 test('historical replies keep the recorded location even when the thread moves or disappears', () => {
@@ -46,7 +46,7 @@ test('history includes older members once and excludes pending members', () => {
 
 test('timestamp identity follows the owning record across updates and duplicate times', () => {
   const time = '2026-12-15T00:00:01Z';
-  const id = (key, date = time) => timestamp(date, key).match(/ id="([^"]+)"/)[1];
+  const id = (key, date = time) => timeParts(date, key).id;
   const keys = ['thread:a', 'message:a:b', 'message:a:c', 'review:a', 'history:a'];
   assert.equal(new Set(keys.map(key => id(key))).size, keys.length);
   assert.equal(id('thread:a'), id('thread:a', '2026-12-15T00:02:01Z'));

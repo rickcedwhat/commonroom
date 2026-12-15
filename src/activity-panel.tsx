@@ -2,7 +2,7 @@ import { Fragment, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client';
 import type { ActivityEvent, Edit, SidebarResponses, Thread } from './sidebar-api';
 import { describe, historyEvents, join, summaryFiles, visibleEvents } from './activity.js';
-import { timeParts } from './time.js';
+import { Time } from './time-stamp';
 
 const shapes = {
   summary: 'M2 7 12 2 22 7 12 12Z M2 12 12 17 22 12 M2 17 12 22 22 17',
@@ -41,14 +41,6 @@ function Icon({ kind }: { kind: keyof typeof shapes }) {
   return <svg className={'activity-icon ' + kind} aria-hidden="true" viewBox="0 0 24 24">
     <path d={shapes[kind]} />
   </svg>;
-}
-
-function Time({ value, identity }: { value: string; identity: string }) {
-  const parts = timeParts(value, identity);
-  if (!parts) return null;
-  return <button className="time-stamp" id={parts.id} aria-label={parts.full}>
-    <time dateTime={parts.iso}>{parts.label}</time>
-  </button>;
 }
 
 type Menu = { key: string; trigger: HTMLButtonElement; path?: string; available?: boolean };

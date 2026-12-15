@@ -8,7 +8,9 @@ import { createInterface } from 'node:readline';
 
 const test = base.extend({
   seedActivity: [false, { option: true }],
-  workspace: async ({ page, seedActivity }, use) => {
+  seedTree: [false, { option: true }],
+  seedInbox: [false, { option: true }],
+  workspace: async ({ page, seedActivity, seedInbox, seedTree }, use) => {
     const temp = await mkdtemp(join(tmpdir(), 'commonroom-browser-'));
     const directory = join(temp, 'project');
     const config = join(temp, 'projects.json');
@@ -32,6 +34,14 @@ const test = base.extend({
       const events = messages.map(({ id, author }, i) => ({
         id, projectId, path, threadId: thread.id, kind: i ? 'reply' : 'thread', createdAt, actor: author,
       }));
+      if (seedTree) {
+        await mkdir(join(directory, 'src'));
+        const long = 'src/very-long-component-name-to-test-overflow.tsx';
+        await writeFile(join(directory, long), 'export const label = 1;');
+        for (let i = 0; i < 30; i++) await writeFile(join(directory, 'file-' + i + '.ts'), '');
+        for (const id of ['a', 'b']) events.push({ id, projectId, path: long, kind: 'edit', actor: 'Codex',
+          createdAt, startLine: 1, source: 'agent', afterHash: id });
+      }
       const summaries = [];
       if (seedActivity) {
         await writeFile(join(directory, 'other.ts'), 'export const count = 1;\n');
@@ -45,7 +55,20 @@ const test = base.extend({
         events.push({ id: 'missing', projectId, path: 'gone.ts', kind: 'reply', threadId: 'gone', createdAt, actor: 'Codex' });
         for (let i = 0; i < 22; i++) events.push({ id: 'context-' + i, kind: 'context', projectId, actor: 'Codex', createdAt });
       }
-      await writeFile(state, JSON.stringify({ events, summaries, threads: [thread] }));
+      const threads = [thread];
+      if (seedInbox) {
+        for (let i = 0; i < 24; i++) {
+          messages.push({ ...messages[0], id: 'history-' + i, text: 'Previous message ' + i });
+        }
+        for (let i = 0; i < 20; i++) {
+          threads.push({ ...thread, id: 'extra-' + i, path: 'other.ts',
+            messages: [{ ...messages[0], id: 'extra-message-' + i, text: 'Discussion ' + i }] });
+        }
+        threads.push({ ...thread, id: 'detached', path: 'previous.ts',
+          anchor: { ...thread.anchor, uncertain: true, snippet: 'const old = true;' },
+          messages: [{ id: 'question', source: 'agent', author: 'Codex', text: 'Use this name?', createdAt }] });
+      }
+      await writeFile(state, JSON.stringify({ events, summaries, threads }));
       child = spawn(process.execPath, ['server.mjs'], {
         env: { ...process.env, NODE_ENV: 'production', PORT: '0',
           LOCAL_DEV_DASHBOARD_CONFIG: config, COMMONROOM_STATE_PATH: state },
@@ -61,7 +84,7 @@ const test = base.extend({
       await page.goto(origin + '/?project=fixture&file=demo.ts');
       await expect(page.locator('.monaco-editor .view-line').first()).toBeVisible();
       if (seedActivity) await expect(page.locator('.activity-summary')).toBeVisible();
-      else await expect(page.locator('.event-row')).toHaveCount(3);
+      else if (!seedTree) await expect(page.locator('.activity-list')).toContainText('You’re caught up.');
       // Add context from a second client so the normal poll sees a changed snapshot.
       await use(async () => {
         const response = await page.request.post(origin + '/api/context', {
@@ -80,7 +103,21 @@ const test = base.extend({
   },
 });
 
+test('Activity keeps history opt-in when nothing is pending', async ({ page, workspace }) => {
+  const pending = page.locator('#activity-pending');
+  const history = page.locator('.activity-list .event-row');
+  await expect(pending).toHaveAttribute('aria-pressed', 'true');
+  await expect(history).toHaveCount(0);
+  await page.locator('#activity-all').click();
+  await expect(history).toHaveCount(3);
+  await page.reload();
+  await expect(pending).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.activity-list')).toContainText('You’re caught up.');
+  await expect(history).toHaveCount(0);
+});
+
 test('Activity keeps the correct menu trigger and timestamp on repeated paths', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
   const row = page.locator('[data-event-id="msg-1"]');
   const trigger = row.locator('.activity-more');
   await row.hover();
@@ -112,6 +149,7 @@ test('sidebar navigation preserves a focused draft across unchanged and changed 
   await page.waitForResponse(async response => response.request().method() === 'GET'
     && response.url().includes('/api/context?') && (await response.json()).notes.length > 0);
   await page.waitForResponse(r => r.url().includes('/api/context?'));
+  expect(await original.evaluate(el => el === document.activeElement)).toBe(true);
   await expect(draft).toBeFocused();
   await expect(draft).toHaveValue('Please check this');
   expect(await draft.evaluate(el => [el.selectionStart, el.selectionEnd])).toEqual([7, 12]);
@@ -166,6 +204,7 @@ test.describe('pending Activity', () => {
       if (request.method() === 'POST' && path.startsWith('/api/review')) writes.push([path, request.postDataJSON()]);
     });
     const panel = page.getByRole('tabpanel', { name: 'Activity' });
+    await page.locator('#activity-all').click();
     const missing = panel.locator('[data-event-id="missing"]');
     await expect(missing.locator('.event-card')).toContainText('Thread unavailable');
     await expect(missing.locator('button.event-card')).toHaveCount(0);
@@ -192,6 +231,7 @@ test.describe('pending Activity', () => {
 
   test('polling keeps the same scrolled list and focused timestamp at 240px', async ({ page, workspace }) => {
     await page.locator('#side-panel').evaluate(el => el.style.setProperty('width', '240px', 'important'));
+    await page.locator('#activity-all').click();
     const list = page.locator('.activity-list');
     const time = list.locator('[data-event-id="context-6"] .time-stamp');
     await time.scrollIntoViewIfNeeded();
@@ -209,6 +249,7 @@ test.describe('pending Activity', () => {
 });
 
 test('a delayed Activity response cannot repopulate another project', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const routePattern = '**/api/events?project=fixture';
@@ -251,4 +292,430 @@ test('a delayed Activity response cannot repopulate another project', async ({ p
   await expect(page.locator('.event-row')).toHaveCount(0);
   await page.locator('#project-select').selectOption('fixture');
   await expect(page.locator('.event-row')).toHaveCount(3);
+});
+
+test('reply submission preserves edits made during the write and keeps drafts scoped', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
+  await page.locator('[data-event-id="msg-1"] .event-card').click();
+  await expect(page).toHaveURL(/thread=discussion/);
+  const input = page.getByRole('textbox', { name: 'Reply' });
+  await input.fill('First reply');
+  const route = '**/api/threads/discussion/reply';
+  const writes = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(route, async request => {
+    writes.push(request.request().postDataJSON().text);
+    await gate;
+    await request.continue();
+  });
+  try {
+    await input.press('Control+Enter');
+    await expect(page.getByRole('button', { name: 'Reply', exact: true })).toBeDisabled();
+    await input.fill('Keep draft');
+    await input.press('Control+Enter');
+  } finally {
+    release();
+  }
+  await expect(page.locator('.message')).toHaveCount(4);
+  await expect(input).toHaveValue('Keep draft');
+  expect(writes).toEqual(['First reply']);
+  await page.getByRole('button', { name: '‹ Threads' }).click();
+  await expect(page.locator('.thread-card')).toContainText('Draft · Keep draft');
+  await page.locator('.thread-card').click();
+  await expect(input).toHaveValue('Keep draft');
+  await page.getByRole('button', { name: 'Resolve', exact: true }).click();
+  await expect(input).toHaveCount(0);
+  await page.getByRole('button', { name: 'Reopen' }).click();
+  await expect(input).toHaveValue('Keep draft');
+  await input.press('Control+Enter');
+  await expect(input).toHaveValue('');
+  await expect(page.locator('.message')).toHaveCount(5);
+  expect(writes).toEqual(['First reply', 'Keep draft']);
+});
+
+test('gutter and card previews work both ways and a new comment can target a symbol', async ({ page, workspace }) => {
+  await page.getByRole('tab', { name: 'Threads' }).click();
+  const card = page.locator('.thread-card');
+  await card.hover();
+  await expect(page.locator('.monaco-editor .thread-preview')).toBeVisible();
+  await page.locator('.panel-head').hover();
+  await expect(card).not.toHaveClass(/thread-preview/);
+  await page.locator('.monaco-editor .comment-glyph').hover();
+  await expect(card).toHaveClass(/thread-preview/);
+  await page.locator('.monaco-editor .view-line').first().click();
+  await page.keyboard.press('ControlOrMeta+Alt+m');
+  const input = page.locator('#comment-input');
+  await expect(input).toBeFocused();
+  await input.fill('Why ready?');
+  await page.getByRole('radio', { name: 'ready' }).check();
+  await page.locator('#post-comment').click();
+  await expect(page.locator('.message')).toContainText('Why ready?');
+  await expect(page.locator('.detail-head')).toContainText('demo.ts · ready');
+});
+
+test('repeating the comment shortcut refocuses the existing draft', async ({ page, workspace }) => {
+  const line = page.locator('.monaco-editor .view-line').first();
+  await line.click();
+  await page.keyboard.press('ControlOrMeta+Alt+m');
+  const input = page.locator('#comment-input');
+  await input.fill('Why');
+  const original = await input.elementHandle();
+  await line.click();
+  await page.keyboard.press('ControlOrMeta+Alt+m');
+  await expect(input).toBeFocused();
+  expect(await original.evaluate(el => el === document.activeElement)).toBe(true);
+  await page.keyboard.type(' ready?');
+  await expect(input).toHaveValue('Why ready?');
+});
+
+test.describe('project inbox', () => {
+  test.use({ seedInbox: true });
+
+  test('Open retains its scroll position across shorter filters and scopes', async ({ page, workspace }) => {
+    await page.getByRole('tab', { name: 'Threads' }).click();
+    const list = page.locator('.inbox-list');
+    await list.evaluate(el => { el.scrollTop = 320; });
+    await expect(list).toHaveJSProperty('scrollTop', 320);
+    for (const [short, back] of [['#filter-needs', '#filter-open'], ['#scope-file', '#scope-all']]) {
+      await page.locator(short).click();
+      await expect(list.locator('.thread-card')).toHaveCount(1);
+      await expect(list).toHaveJSProperty('scrollTop', 0);
+      await page.locator(back).click();
+      await expect(list).toHaveJSProperty('scrollTop', 320);
+    }
+  });
+
+  test('conversation scroll and in-progress replies are isolated across deep links and panel switches', async ({ page, workspace }) => {
+    const url = new URL(page.url());
+    url.searchParams.set('thread', 'discussion');
+    await page.goto(url.href);
+    const input = page.getByRole('textbox', { name: 'Reply' });
+    const messages = page.locator('.messages');
+    await expect(input).toBeVisible();
+    await input.fill('Keep this draft');
+    await messages.evaluate(el => { el.scrollTop = 120; });
+    const top = await messages.evaluate(el => el.scrollTop);
+    expect(top).toBeGreaterThan(0);
+    await page.getByRole('button', { name: '‹ Threads' }).click();
+    await page.locator('.thread-card[data-thread="detached"]').click();
+    await expect(input).toHaveValue('');
+    await input.fill('Separate draft');
+    await page.getByRole('tab', { name: 'Activity' }).click();
+    await page.getByRole('tab', { name: 'Threads' }).click();
+    await page.locator('.thread-card[data-thread="discussion"]').click();
+    await expect(input).toHaveValue('Keep this draft');
+    expect(await messages.evaluate(el => el.scrollTop)).toBe(top);
+  });
+
+  test('filter requests by file, repair an uncertain anchor, and mark visible replies read', async ({ page, workspace }) => {
+    await page.locator('#questions-shortcut').click();
+    await expect(page.locator('#filter-needs')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.thread-card')).toContainText('Use this name?');
+    await page.locator('#scope-file').click();
+    await expect(page.locator('.thread-card')).toHaveCount(0);
+    await page.locator('#scope-all').click();
+    await page.locator('.thread-card').click();
+    await expect(page.locator('.anchor-preview')).toContainText('const old');
+    await page.getByText('Reattach to editor selection').click();
+    await page.locator('#post-comment').click();
+    await expect(page.locator('.detail-head')).toContainText('demo.ts · L1');
+    await page.getByRole('button', { name: '‹ Threads' }).click();
+    await page.locator('#filter-unread').click();
+    await expect(page.locator('.thread-card')).toHaveCount(1);
+    await page.locator('.thread-card').click();
+    await expect(page.locator('.message')).toHaveCount(27);
+    await page.locator('.messages').evaluate(el => { el.scrollTop = 0; });
+    await expect(page.locator('.new-reply')).toHaveCount(0);
+    await page.getByRole('button', { name: '‹ Threads' }).click();
+    await expect(page.locator('.thread-card')).toHaveCount(0);
+  });
+});
+
+test('delete a comment without deleting replies, then delete a resolved discussion', async ({ page, workspace }) => {
+  await page.getByRole('tab', { name: 'Threads' }).click();
+  await page.locator('.thread-card').click();
+  const link = page.url();
+  const dialog = page.locator('dialog.confirmation');
+  const remove = page.getByRole('button', { name: 'Delete comment by Cedrick' });
+  await remove.focus();
+  await remove.press('Enter');
+  await expect(dialog).toContainText('2 other comments');
+  await expect(dialog.getByText('Cancel')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(remove).toBeFocused();
+  await expect(page.locator('.message')).toHaveCount(3);
+  await remove.click();
+  await dialog.getByRole('button', { name: 'Delete comment' }).click();
+  await expect(page.locator('.message')).toHaveCount(2);
+  await expect(page.locator('.removed-opening')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('.message')).toHaveCount(2);
+  await expect(page.locator('.thread-detail')).not.toContainText('Keep this?');
+  await expect(page.locator('#question-count')).not.toContainText('Needs you');
+  await page.getByRole('button', { name: 'Resolve', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Reopen' })).toBeVisible();
+  await page.locator('.delete-thread').click();
+  await expect(dialog).toContainText('all 2 comments');
+  await dialog.getByText('Cancel').click();
+  await expect(page.locator('.message')).toHaveCount(2);
+  await page.locator('.delete-thread').click();
+  await dialog.getByRole('button', { name: 'Delete thread' }).click();
+  await expect(page.locator('.inbox-list')).toBeVisible();
+  await expect(page).not.toHaveURL(/thread=/);
+  await page.goto(link);
+  await expect(page.locator('#notice')).toContainText('no longer available');
+  await expect(page.locator('.comment-glyph')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  await page.locator('#activity-all').click();
+  await expect(page.locator('[data-event-id="msg-1"]')).toContainText('Thread unavailable');
+  await expect(page.locator('[data-event-id="msg-1"] button.event-card')).toHaveCount(0);
+});
+
+test('a concurrent reply invalidates the thread confirmation', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
+  await page.locator('[data-event-id="msg-1"] .event-card').click();
+  await page.locator('.delete-thread').click();
+  const response = await page.request.post(new URL('/api/threads/discussion/reply', page.url()).href,
+    { data: { text: 'Just arrived' } });
+  expect(response.ok()).toBe(true);
+  await page.locator('dialog.confirmation .danger-button').click();
+  await expect(page.locator('#notice')).toContainText('discussion changed');
+  await expect(page.locator('.message')).toHaveCount(4);
+  await expect(page.locator('.messages')).toContainText('Just arrived');
+});
+
+test('Trash warns before moving a folder with unreadable contents', async ({ page, workspace }) => {
+  const folder = page.locator('[data-folder="restricted"] > summary');
+  await page.locator('#explorer-add').click();
+  await page.locator('[data-fs-action="create-directory"]').click();
+  await page.locator('#explorer-name').fill('restricted');
+  await page.locator('#explorer-name').press('Enter');
+  await folder.click({ button: 'right' });
+  await page.route('**/api/fs', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), restricted: 1 } });
+  }, { times: 1 });
+  await page.locator('[data-fs-action="delete"]').click();
+  await expect(page.locator('dialog.confirmation')).toContainText('restore read access');
+  await page.keyboard.press('Escape');
+  await expect(folder).toBeFocused();
+});
+
+test('Trash cancel, changed target and undo use the shared dialog', async ({ page, workspace }) => {
+  const file = page.locator('#file-tree [data-file="demo.ts"]');
+  const dialog = page.locator('dialog.confirmation');
+  const open = async () => {
+    await file.click({ button: 'right' });
+    await page.locator('[data-fs-action="delete"]').click();
+    await expect(dialog).toContainText('demo.ts');
+  };
+  await open();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(file).toBeFocused();
+  await open();
+  const url = new URL('/api/file?project=fixture&path=demo.ts', page.url());
+  const { hash } = await (await page.request.get(url.href)).json();
+  const changed = await page.request.put(url.href, { data: { project: 'fixture', path: 'demo.ts', content: 'changed', baseHash: hash } });
+  expect(changed.ok()).toBe(true);
+  await dialog.locator('.danger-button').click();
+  await expect(page.locator('#notice')).toContainText('path changed');
+  await expect(file).toBeVisible();
+  await open();
+  await dialog.locator('.danger-button').click();
+  await expect(file).toHaveCount(0);
+  await page.locator('#notice').getByText('Undo').click();
+  await expect(file).toBeVisible();
+});
+
+test('discarding a dirty tab requires explicit confirmation', async ({ page, workspace }) => {
+  await page.route('**/api/file', route => route.fulfill({ status: 409, json: { error: 'Changed' } }));
+  await page.locator('.monaco-editor .view-line').first().click();
+  await page.keyboard.type('unsaved');
+  const close = page.locator('[data-close-tab="demo.ts"]');
+  await close.click();
+  const dialog = page.locator('dialog.confirmation');
+  await expect(dialog).toContainText('Discard unsaved changes?');
+  await page.keyboard.press('Escape');
+  await expect(close).toBeVisible();
+  await close.click();
+  await dialog.locator('.danger-button').click();
+  await expect(close).toHaveCount(0);
+});
+
+test('recovery stacks confirmations for edited merges and draft discard', async ({ page, workspace }) => {
+  const key = 'commonroom-draft:other:demo';
+  await page.evaluate(key => {
+    localStorage.setItem(key, JSON.stringify({ project: 'fixture', path: 'demo.ts', time: Date.now(),
+      base: 'const ready = true;\n', content: 'const ready = false;\n' }));
+  }, key);
+  await page.reload();
+  await page.locator('#recover').click();
+  const recovery = page.locator('dialog.recovery');
+  const confirm = page.locator('dialog.confirmation');
+  await recovery.getByText('Restore & compare').click();
+  await recovery.locator('.modified-in-monaco-diff-editor .view-line').first().click();
+  await page.keyboard.type('manual');
+  await recovery.getByText('Cancel').click();
+  await expect(confirm).toContainText('Discard merge edits?');
+  await page.keyboard.press('Escape');
+  await expect(recovery).toBeVisible();
+  await expect(recovery.getByText('Cancel')).toBeFocused();
+  await recovery.getByText('Cancel').click();
+  await confirm.locator('.danger-button').click();
+  await expect(recovery).not.toBeVisible();
+  await page.locator('#recover').click();
+  await recovery.getByRole('button', { name: 'Discard' }).click();
+  await confirm.getByText('Cancel').click();
+  await expect(recovery.locator('.draft-row')).toHaveCount(1);
+  await recovery.getByRole('button', { name: 'Discard' }).click();
+  await confirm.locator('.danger-button').click();
+  await expect(recovery).not.toBeVisible();
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBeNull();
+});
+
+test('comment discard and last-comment deletion explain their scope', async ({ page, workspace }) => {
+  await page.locator('.monaco-editor .view-line').first().click();
+  await page.keyboard.press('ControlOrMeta+Alt+m');
+  const composer = page.locator('#comment-input');
+  const dialog = page.locator('dialog.confirmation');
+  const discard = page.getByRole('button', { name: 'Discard comment' });
+  await composer.fill('Draft');
+  await discard.click();
+  await page.keyboard.press('Escape');
+  await expect(composer).toHaveValue('Draft');
+  await discard.click();
+  await dialog.locator('.danger-button').click();
+  await expect(composer).toHaveCount(0);
+  await page.locator('.monaco-editor .view-line').first().click();
+  await page.keyboard.press('ControlOrMeta+Alt+m');
+  await expect(composer).toHaveValue('');
+  await composer.fill('One comment');
+  await page.locator('#post-comment').click();
+  const writes = [];
+  page.on('request', request => { if (request.url().endsWith('/delete')) writes.push(request.url()); });
+  await page.locator('.message').hover();
+  await page.locator('.delete-comment').click();
+  await expect(dialog).toContainText('only comment');
+  await dialog.locator('.danger-button').evaluate(button => { button.click(); button.click(); });
+  await expect(page.locator('.inbox-list')).toBeVisible();
+  await expect(page.locator('.thread-card')).toHaveCount(1);
+  expect(writes).toHaveLength(1);
+});
+
+test('a long draft path fits both themes and a changed draft survives confirmation', async ({ page, workspace }) => {
+  const key = 'commonroom-draft:other:long';
+  await page.evaluate(key => localStorage.setItem(key, JSON.stringify({
+    project: 'fixture', path: 'very-long-name-'.repeat(14) + '.ts', time: Date.now(), base: '', content: 'draft',
+  })), key);
+  await page.reload();
+  await page.locator('#recover').click();
+  const dialog = page.locator('dialog.confirmation');
+  const discard = page.locator('.draft-row').getByText('Discard');
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    await discard.click();
+    await expect(dialog.getByText('Cancel')).toBeFocused();
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(discard).toBeFocused();
+  }
+  await discard.click();
+  await page.evaluate(key => localStorage.setItem(key, 'newer'), key);
+  await dialog.locator('.danger-button').click();
+  await expect(page.locator('.recovery [role=status]')).toContainText('changed in another window');
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe('newer');
+});
+
+test.describe('Explorer tree', () => {
+  test.use({ seedTree: true });
+  test('folder counts, arrows, focus and scroll survive project links and refresh', async ({ page, workspace }) => {
+    await page.locator('#activity-all').click();
+    const tree = page.locator('#file-tree');
+    const src = tree.locator('[data-folder="src"] > summary');
+    const file = tree.locator('[data-file^="src/"]');
+    await expect(src.locator('.folder-count')).toHaveText('1');
+    await expect(file.locator('.change-dot')).toBeVisible();
+    expect(await tree.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await src.focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(file).toBeHidden();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await expect(file).toBeFocused();
+    await file.click({ button: 'right' });
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('[data-fs-action=delete]')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(file).toBeFocused();
+    const last = tree.locator('[data-file]').last();
+    await last.focus();
+    const offset = await tree.evaluate(el => el.scrollTop);
+    expect(offset).toBeGreaterThan(0);
+    await page.getByRole('button', { name: 'View all', exact: true }).click();
+    await expect(tree).toBeHidden();
+    await workspace();
+    await expect(page.locator('#panel-content')).toContainText('Project context added', { timeout: 7000 });
+    await page.keyboard.press('Escape');
+    await expect(last).toBeFocused();
+    expect(await tree.evaluate(el => el.scrollTop)).toBe(offset);
+    await page.locator('#collapse-folders').click();
+    await page.reload();
+    await expect(src).toBeVisible();
+    await expect(file).toBeHidden();
+  });
+});
+
+test('project shortcuts validate, pin, replace, edit and remove safely', async ({ page, workspace }) => {
+  const links = page.locator('#project-links');
+  const dialog = links.locator('dialog');
+  const click = name => links.getByRole('button', { name, exact: true }).click();
+  const add = async (name, url) => {
+    await click('Add link');
+    await dialog.getByLabel('Name').fill(name);
+    await dialog.getByLabel('URL').fill(url);
+    await dialog.locator('.save-link').click();
+  };
+  await add('Web', 'javascript:alert(1)');
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('URL').fill('http://localhost:5173');
+  await dialog.locator('.save-link').click();
+  await expect(links.getByRole('button', { name: 'View all' })).toBeFocused();
+  await expect(links.locator('a')).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(links.locator('a')).toHaveAttribute('target', '_blank');
+  await click('View all');
+  await add('Docs', 'https://docs.example.test');
+  await add('Staging', 'https://staging.example.test');
+  await click('Pin Staging');
+  await page.keyboard.press('Escape');
+  await expect(links.locator('[aria-pressed=true]')).toHaveCount(2);
+  await click('Pin Staging');
+  await click('Docs');
+  await click('Edit Staging');
+  await dialog.getByLabel('Name').fill('Preview');
+  await click('Save');
+  await click('Back to files');
+  await expect(links.locator('a')).toHaveCount(2);
+  await expect(links).toContainText('Preview');
+  await click('Project links');
+  await page.reload();
+  await expect(links.locator('[aria-expanded=false]')).toBeVisible();
+  await click('Project links');
+  await page.selectOption('#project-select', 'second');
+  await expect(links.locator('a')).toHaveCount(0);
+  await expect(page.locator('#tree-project')).toHaveText('second');
+  await page.selectOption('#project-select', 'fixture');
+  await expect(links.locator('a')).toHaveCount(2);
+  await click('View all');
+  await click('Edit Preview');
+  await click('Remove');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await click('Remove');
+  await page.locator('dialog.confirmation .danger-button').click();
+  await expect(links.getByRole('button', { name: 'Back to files' })).toBeFocused();
+  await expect(links).not.toContainText('Preview');
+  await click('Back to files');
+  await expect(links.locator('a')).toHaveCount(1);
 });

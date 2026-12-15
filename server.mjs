@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { digest, changedLines, recordEdit, pendingReviewEvents } from './lib/core.mjs';
 import { StateStore } from './lib/state.mjs';
@@ -116,6 +116,32 @@ async function projectPath(project, relative, existing = true) {
   if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) fail(400, 'Unsupported path');
   return { full, stat };
 }
+// Include nested changes and replacements without opening file contents or following symlinks.
+async function trashRevision(full) {
+  const hash = createHash('sha256');
+  let restricted = 0;
+  async function visit(entry) {
+    let children;
+    try {
+      const info = await fs.lstat(entry, { bigint: true });
+      hash.update(JSON.stringify([entry, String(info.dev), String(info.ino), String(info.ctimeNs), String(info.size)]));
+      if (!info.isDirectory()) return;
+      children = await fs.readdir(entry);
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') fail(409, 'This path changed. Review it before moving it to Trash.');
+      if (error.code !== 'EACCES' && error.code !== 'EPERM') throw error;
+      if (entry === full) fail(403, 'Cannot inspect this folder. Restore read access and try again.');
+      // Keep any available metadata and distinguish a denied read from an empty directory.
+      hash.update(JSON.stringify([entry, 'restricted', error.syscall]));
+      restricted++;
+      return;
+    }
+    for (const name of children.sort()) await visit(path.join(entry, name));
+  }
+  await visit(full);
+  return { revision: hash.digest('hex'), restricted };
+}
+
 async function moveNoReplace(source, destination, isDirectory) {
   try {
     if (isDirectory) {
@@ -353,12 +379,19 @@ async function api(req, res, url) {
       catch (error) { await moveNoReplace(next, full, stat.isDirectory()).catch(() => {}); throw error; }
       return json(res, 200, { path: data.newPath, previousPath: data.path, type: stat.isDirectory() ? 'directory' : 'file' });
     }
+    if (data.action === 'trash-preview') {
+      const { full, stat } = await projectPath(project, data.path);
+      return json(res, 200, { directory: stat.isDirectory(), ...await trashRevision(full) });
+    }
     if (data.action === 'delete') {
       const { full, stat } = await projectPath(project, data.path);
       const trash = path.join(await fs.realpath(project.directory), '.commonroom-trash');
       await fs.mkdir(trash, { recursive: true, mode: 0o700 });
       if (!(await fs.lstat(trash)).isDirectory()) fail(400, 'Invalid Trash folder');
       const id = randomUUID(), destination = path.join(trash, id);
+      if (data.revision !== undefined && data.revision !== (await trashRevision(full)).revision) {
+        fail(409, 'This path changed. Review it before moving it to Trash.');
+      }
       await fs.rename(full, destination);
       const metadata = pathMetadata(store.state, project.id, data.path);
       try { await fs.writeFile(`${destination}.json`, JSON.stringify({ path: data.path, type: stat.isDirectory() ? 'directory' : 'file', metadata }), { flag: 'wx', mode: 0o600 }); }
@@ -522,7 +555,8 @@ async function api(req, res, url) {
   }
   if (route === '/api/threads' && req.method === 'GET') {
     await projectFor(projectId);
-    return json(res, 200, { threads: store.state.threads.filter(t => t.projectId === projectId).slice().reverse() });
+    return json(res, 200, { threads: store.state.threads.filter(t => t.projectId === projectId).reverse()
+      .map(thread => ({ ...thread, revision: digest(JSON.stringify(thread)) })) });
   }
   if (route === '/api/context' && req.method === 'GET') {
     await projectFor(projectId);
@@ -562,11 +596,40 @@ async function api(req, res, url) {
         const thread = { id: randomUUID(), projectId: project.id, path: data.path, anchor, status: 'open', createdAt, messages: [message] };
         state.threads.push(thread);
         state.events.push({ id: randomUUID(), kind: 'thread', projectId: project.id, path: data.path, actor,
-          ...(session ? { sessionId: session.id } : {}), threadId: thread.id, startLine: thread.anchor.uncertain ? undefined : thread.anchor.line, createdAt });
+          ...(session ? { sessionId: session.id } : {}), threadId: thread.id, messageId: thread.messages.at(-1).id, startLine: thread.anchor.uncertain ? undefined : thread.anchor.line, createdAt });
         return thread;
       });
       return json(res, 201, { thread });
     });
+  }
+  const deletion = route.match(/^\/api\/threads\/([^/]+)\/delete$/);
+  if (deletion && req.method === 'POST') {
+    const { project, revision, scope, messageId } = await body(req);
+    await projectFor(project);
+    if (typeof revision !== 'string' || !revision ||
+        !(scope === 'thread' && messageId === undefined || scope === 'message' && typeof messageId === 'string' && messageId)) {
+      fail(400, 'Specify the current revision and exactly one deletion target.');
+    }
+    const removed = await store.updateAtomic(state => {
+      const thread = state.threads.find(t => t.projectId === project && t.id === deletion[1]);
+      if (!thread) fail(404, 'This thread is no longer available.');
+      if (digest(JSON.stringify(thread)) !== revision) fail(409, 'The discussion changed. Review it before deleting.');
+      const index = scope === 'message' ? thread.messages.findIndex(m => m.id === messageId) : -1;
+      if (scope === 'message' && index < 0) fail(404, 'This comment is no longer available.');
+      if (scope === 'thread' || thread.messages.length === 1) {
+        state.threads.splice(state.threads.indexOf(thread), 1);
+        return true;
+      }
+      // Before message IDs were recorded on events, both arrays were appended in lockstep.
+      const events = state.events.filter(e => e.projectId === project && e.threadId === thread.id && !e.messageDeleted);
+      const event = events.find(e => e.messageId === messageId) ||
+        (events.length === thread.messages.length && !events[index].messageId ? events[index] : null);
+      if (event) event.messageDeleted = true;
+      if (index === 0) thread.openingDeleted = true;
+      thread.messages.splice(index, 1);
+      return false;
+    });
+    return json(res, 200, { threadDeleted: removed });
   }
   const threadRoute = route.match(/^\/api\/threads\/([^/]+)\/(reply|resolve|reopen|reattach)$/);
   if (threadRoute && req.method === 'POST') {
@@ -603,7 +666,7 @@ async function api(req, res, url) {
         if ((data.author === 'agent' || data.sessionId) && !session) fail(403, 'Active agent session required');
         if (thread.status === 'resolved') fail(409, 'Reopen this thread before replying');
         thread.messages.push({ id: randomUUID(), ...(session && data.requestReply === true ? { requestReply: true } : {}), source: session ? 'agent' : 'ui', author: session?.agent || 'Cedrick', text: data.text.trim(), chatId: session?.chatId || null, createdAt: new Date().toISOString() });
-        state.events.push({ id: randomUUID(), kind: 'reply', projectId: thread.projectId, path: thread.path, actor: session?.agent || 'Cedrick', threadId: thread.id, startLine: thread.anchor.uncertain ? undefined : thread.anchor.line, createdAt: new Date().toISOString() });
+        state.events.push({ id: randomUUID(), kind: 'reply', projectId: thread.projectId, path: thread.path, actor: session?.agent || 'Cedrick', threadId: thread.id, messageId: thread.messages.at(-1).id, startLine: thread.anchor.uncertain ? undefined : thread.anchor.line, createdAt: new Date().toISOString() });
       }
       return thread;
     });
