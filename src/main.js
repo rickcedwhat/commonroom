@@ -77,7 +77,7 @@ $('#app').innerHTML = `
         <div class="statusbar"><span id="cursor-position">Line 1, Column 1</span><span class="status-spacer"></span><span id="language-label">Text</span><span id="status-help">⌘⌥M to comment</span></div>
       </main>
       <div id="panel-resizer" class="pane-resizer" role="separator" aria-label="Resize side panel" aria-orientation="vertical" tabindex="0"></div>
-      <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs"></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content" tabindex="0" role="region" aria-label="Side panel content"></div></aside>
+      <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs" role="tablist" aria-label="Side panel"></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content" tabindex="0" role="tabpanel" aria-labelledby="panel-tab-activity"></div></aside>
     </div>
   </div>`;
 
@@ -541,6 +541,7 @@ function renderComposer() {
 function renderPanel() {
   renderPanelTabs(state.panel);
   const panel = $('#panel-content');
+  panel.setAttribute('aria-labelledby', 'panel-tab-' + state.panel);
   const prior = panel.querySelector('[data-scroll-key]');
   const anchorOpen = panel.querySelector('.anchor-menu')?.open;
   if (prior) threadScroll.set(prior.dataset.scrollKey, prior.scrollTop);

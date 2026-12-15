@@ -106,14 +106,34 @@ test('sidebar navigation preserves a focused draft across unchanged and changed 
 
 test('keyboard navigation keeps one selected panel and the same editor', async ({ page, workspace }) => {
   const editor = await page.locator('.monaco-editor').first().elementHandle();
-  const tabs = page.locator('.panel-tabs');
-  for (const label of ['Threads', 'Context', 'Activity']) {
-    const button = tabs.getByRole('button', { name: label });
-    await button.focus();
-    await button.press('Enter');
-    await expect(tabs.locator('[aria-pressed="true"]')).toHaveText(label);
-    await expect(button).toBeFocused();
+  const tabs = page.getByRole('tablist', { name: 'Side panel' });
+  const tab = name => tabs.getByRole('tab', { name });
+  async function selected(name) {
+    await expect(tabs.getByRole('tab', { selected: true })).toHaveText(name);
+    await expect(tabs.locator('[tabindex="0"]')).toHaveText(name);
+    await expect(tab(name)).toHaveAttribute('aria-controls', 'panel-content');
+    await expect(page.getByRole('tabpanel', { name })).toHaveId('panel-content');
   }
+  await selected('Activity');
+  await tab('Activity').focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(tab('Context')).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(tab('Activity')).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(tab('Threads')).toBeFocused();
+  await selected('Activity');
+  await page.keyboard.press('Enter');
+  await selected('Threads');
+  await expect(tab('Threads')).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(tab('Context')).toBeFocused();
+  await page.keyboard.press('Space');
+  await selected('Context');
+  await page.keyboard.press('Home');
+  await expect(tab('Activity')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await selected('Activity');
   await expect(page.locator('.activity-list')).toBeVisible();
   expect(await editor.evaluate(el => el.isConnected)).toBe(true);
 });

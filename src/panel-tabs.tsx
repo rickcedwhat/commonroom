@@ -14,10 +14,26 @@ interface TabProps {
 }
 
 function PanelTabs({ active, onSelect }: TabProps) {
-  return <>{tabs.map(([panel, label]) => (
+  return <>{tabs.map(([panel, label], index) => (
     <button key={panel} type="button" data-panel={panel}
       className={active === panel ? 'selected' : undefined}
-      aria-pressed={active === panel}
+      id={`panel-tab-${panel}`} role="tab" aria-controls="panel-content"
+      aria-selected={active === panel} tabIndex={active === panel ? 0 : -1}
+      onKeyDown={event => {
+        if (event.altKey || event.metaKey || event.ctrlKey) return;
+        let next: number;
+        switch (event.key) {
+          case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+          case 'ArrowRight': next = (index + 1) % tabs.length; break;
+          case 'Home': next = 0; break;
+          case 'End': next = tabs.length - 1; break;
+          default: return;
+        }
+        event.preventDefault();
+        // Move focus only. Native button activation handles Enter and Space.
+        const target = tabs[next];
+        if (target) document.getElementById(`panel-tab-${target[0]}`)?.focus();
+      }}
       onClick={() => onSelect(panel)}>
       {label}
     </button>
