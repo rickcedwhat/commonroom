@@ -8,8 +8,9 @@ import { createInterface } from 'node:readline';
 
 const test = base.extend({
   seedActivity: [false, { option: true }],
+  seedTree: [false, { option: true }],
   seedInbox: [false, { option: true }],
-  workspace: async ({ page, seedActivity, seedInbox }, use) => {
+  workspace: async ({ page, seedActivity, seedInbox, seedTree }, use) => {
     const temp = await mkdtemp(join(tmpdir(), 'commonroom-browser-'));
     const directory = join(temp, 'project');
     const config = join(temp, 'projects.json');
@@ -33,6 +34,14 @@ const test = base.extend({
       const events = messages.map(({ id, author }, i) => ({
         id, projectId, path, threadId: thread.id, kind: i ? 'reply' : 'thread', createdAt, actor: author,
       }));
+      if (seedTree) {
+        await mkdir(join(directory, 'src'));
+        const long = 'src/very-long-component-name-to-test-overflow.tsx';
+        await writeFile(join(directory, long), 'export const label = 1;');
+        for (let i = 0; i < 30; i++) await writeFile(join(directory, 'file-' + i + '.ts'), '');
+        for (const id of ['a', 'b']) events.push({ id, projectId, path: long, kind: 'edit', actor: 'Codex',
+          createdAt, startLine: 1, source: 'agent', afterHash: id });
+      }
       const summaries = [];
       if (seedActivity) {
         await writeFile(join(directory, 'other.ts'), 'export const count = 1;\n');
@@ -75,7 +84,7 @@ const test = base.extend({
       await page.goto(origin + '/?project=fixture&file=demo.ts');
       await expect(page.locator('.monaco-editor .view-line').first()).toBeVisible();
       if (seedActivity) await expect(page.locator('.activity-summary')).toBeVisible();
-      else await expect(page.locator('.event-row')).toHaveCount(3);
+      else if (!seedTree) await expect(page.locator('.activity-list')).toContainText('You’re caught up.');
       // Add context from a second client so the normal poll sees a changed snapshot.
       await use(async () => {
         const response = await page.request.post(origin + '/api/context', {
@@ -94,7 +103,21 @@ const test = base.extend({
   },
 });
 
+test('Activity keeps history opt-in when nothing is pending', async ({ page, workspace }) => {
+  const pending = page.locator('#activity-pending');
+  const history = page.locator('.activity-list .event-row');
+  await expect(pending).toHaveAttribute('aria-pressed', 'true');
+  await expect(history).toHaveCount(0);
+  await page.locator('#activity-all').click();
+  await expect(history).toHaveCount(3);
+  await page.reload();
+  await expect(pending).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.activity-list')).toContainText('You’re caught up.');
+  await expect(history).toHaveCount(0);
+});
+
 test('Activity keeps the correct menu trigger and timestamp on repeated paths', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
   const row = page.locator('[data-event-id="msg-1"]');
   const trigger = row.locator('.activity-more');
   await row.hover();
@@ -181,6 +204,7 @@ test.describe('pending Activity', () => {
       if (request.method() === 'POST' && path.startsWith('/api/review')) writes.push([path, request.postDataJSON()]);
     });
     const panel = page.getByRole('tabpanel', { name: 'Activity' });
+    await page.locator('#activity-all').click();
     const missing = panel.locator('[data-event-id="missing"]');
     await expect(missing.locator('.event-card')).toContainText('Thread unavailable');
     await expect(missing.locator('button.event-card')).toHaveCount(0);
@@ -207,6 +231,7 @@ test.describe('pending Activity', () => {
 
   test('polling keeps the same scrolled list and focused timestamp at 240px', async ({ page, workspace }) => {
     await page.locator('#side-panel').evaluate(el => el.style.setProperty('width', '240px', 'important'));
+    await page.locator('#activity-all').click();
     const list = page.locator('.activity-list');
     const time = list.locator('[data-event-id="context-6"] .time-stamp');
     await time.scrollIntoViewIfNeeded();
@@ -224,6 +249,7 @@ test.describe('pending Activity', () => {
 });
 
 test('a delayed Activity response cannot repopulate another project', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const routePattern = '**/api/events?project=fixture';
@@ -269,6 +295,7 @@ test('a delayed Activity response cannot repopulate another project', async ({ p
 });
 
 test('reply submission preserves edits made during the write and keeps drafts scoped', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
   await page.locator('[data-event-id="msg-1"] .event-card').click();
   await expect(page).toHaveURL(/thread=discussion/);
   const input = page.getByRole('textbox', { name: 'Reply' });
@@ -440,11 +467,13 @@ test('delete a comment without deleting replies, then delete a resolved discussi
   await expect(page.locator('#notice')).toContainText('no longer available');
   await expect(page.locator('.comment-glyph')).toHaveCount(0);
   await page.getByRole('tab', { name: 'Activity' }).click();
+  await page.locator('#activity-all').click();
   await expect(page.locator('[data-event-id="msg-1"]')).toContainText('Thread unavailable');
   await expect(page.locator('[data-event-id="msg-1"] button.event-card')).toHaveCount(0);
 });
 
 test('a concurrent reply invalidates the thread confirmation', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
   await page.locator('[data-event-id="msg-1"] .event-card').click();
   await page.locator('.delete-thread').click();
   const response = await page.request.post(new URL('/api/threads/discussion/reply', page.url()).href,
@@ -597,4 +626,96 @@ test('a long draft path fits both themes and a changed draft survives confirmati
   await dialog.locator('.danger-button').click();
   await expect(page.locator('.recovery [role=status]')).toContainText('changed in another window');
   expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe('newer');
+});
+
+test.describe('Explorer tree', () => {
+  test.use({ seedTree: true });
+  test('folder counts, arrows, focus and scroll survive project links and refresh', async ({ page, workspace }) => {
+    await page.locator('#activity-all').click();
+    const tree = page.locator('#file-tree');
+    const src = tree.locator('[data-folder="src"] > summary');
+    const file = tree.locator('[data-file^="src/"]');
+    await expect(src.locator('.folder-count')).toHaveText('1');
+    await expect(file.locator('.change-dot')).toBeVisible();
+    expect(await tree.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await src.focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(file).toBeHidden();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await expect(file).toBeFocused();
+    await file.click({ button: 'right' });
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('[data-fs-action=delete]')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(file).toBeFocused();
+    const last = tree.locator('[data-file]').last();
+    await last.focus();
+    const offset = await tree.evaluate(el => el.scrollTop);
+    expect(offset).toBeGreaterThan(0);
+    await page.getByRole('button', { name: 'View all', exact: true }).click();
+    await expect(tree).toBeHidden();
+    await workspace();
+    await expect(page.locator('#panel-content')).toContainText('Project context added', { timeout: 7000 });
+    await page.keyboard.press('Escape');
+    await expect(last).toBeFocused();
+    expect(await tree.evaluate(el => el.scrollTop)).toBe(offset);
+    await page.locator('#collapse-folders').click();
+    await page.reload();
+    await expect(src).toBeVisible();
+    await expect(file).toBeHidden();
+  });
+});
+
+test('project shortcuts validate, pin, replace, edit and remove safely', async ({ page, workspace }) => {
+  const links = page.locator('#project-links');
+  const dialog = links.locator('dialog');
+  const click = name => links.getByRole('button', { name, exact: true }).click();
+  const add = async (name, url) => {
+    await click('Add link');
+    await dialog.getByLabel('Name').fill(name);
+    await dialog.getByLabel('URL').fill(url);
+    await dialog.locator('.save-link').click();
+  };
+  await add('Web', 'javascript:alert(1)');
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('URL').fill('http://localhost:5173');
+  await dialog.locator('.save-link').click();
+  await expect(links.getByRole('button', { name: 'View all' })).toBeFocused();
+  await expect(links.locator('a')).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(links.locator('a')).toHaveAttribute('target', '_blank');
+  await click('View all');
+  await add('Docs', 'https://docs.example.test');
+  await add('Staging', 'https://staging.example.test');
+  await click('Pin Staging');
+  await page.keyboard.press('Escape');
+  await expect(links.locator('[aria-pressed=true]')).toHaveCount(2);
+  await click('Pin Staging');
+  await click('Docs');
+  await click('Edit Staging');
+  await dialog.getByLabel('Name').fill('Preview');
+  await click('Save');
+  await click('Back to files');
+  await expect(links.locator('a')).toHaveCount(2);
+  await expect(links).toContainText('Preview');
+  await click('Project links');
+  await page.reload();
+  await expect(links.locator('[aria-expanded=false]')).toBeVisible();
+  await click('Project links');
+  await page.selectOption('#project-select', 'second');
+  await expect(links.locator('a')).toHaveCount(0);
+  await expect(page.locator('#tree-project')).toHaveText('second');
+  await page.selectOption('#project-select', 'fixture');
+  await expect(links.locator('a')).toHaveCount(2);
+  await click('View all');
+  await click('Edit Preview');
+  await click('Remove');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await click('Remove');
+  await page.locator('dialog.confirmation .danger-button').click();
+  await expect(links.getByRole('button', { name: 'Back to files' })).toBeFocused();
+  await expect(links).not.toContainText('Preview');
+  await click('Back to files');
+  await expect(links.locator('a')).toHaveCount(1);
 });
