@@ -119,15 +119,27 @@ async function projectPath(project, relative, existing = true) {
 // Include nested changes and replacements without opening file contents or following symlinks.
 async function trashRevision(full) {
   const hash = createHash('sha256');
+  let restricted = 0;
   async function visit(entry) {
-    const info = await fs.lstat(entry, { bigint: true });
-    hash.update(JSON.stringify([entry, String(info.dev), String(info.ino), String(info.ctimeNs), String(info.size)]));
-    if (info.isDirectory()) {
-      for (const name of (await fs.readdir(entry)).sort()) await visit(path.join(entry, name));
+    let children;
+    try {
+      const info = await fs.lstat(entry, { bigint: true });
+      hash.update(JSON.stringify([entry, String(info.dev), String(info.ino), String(info.ctimeNs), String(info.size)]));
+      if (!info.isDirectory()) return;
+      children = await fs.readdir(entry);
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') fail(409, 'This path changed. Review it before moving it to Trash.');
+      if (error.code !== 'EACCES' && error.code !== 'EPERM') throw error;
+      if (entry === full) fail(403, 'Cannot inspect this folder. Restore read access and try again.');
+      // Keep any available metadata and distinguish a denied read from an empty directory.
+      hash.update(JSON.stringify([entry, 'restricted', error.syscall]));
+      restricted++;
+      return;
     }
+    for (const name of children.sort()) await visit(path.join(entry, name));
   }
   await visit(full);
-  return hash.digest('hex');
+  return { revision: hash.digest('hex'), restricted };
 }
 
 async function moveNoReplace(source, destination, isDirectory) {
@@ -369,7 +381,7 @@ async function api(req, res, url) {
     }
     if (data.action === 'trash-preview') {
       const { full, stat } = await projectPath(project, data.path);
-      return json(res, 200, { directory: stat.isDirectory(), revision: await trashRevision(full) });
+      return json(res, 200, { directory: stat.isDirectory(), ...await trashRevision(full) });
     }
     if (data.action === 'delete') {
       const { full, stat } = await projectPath(project, data.path);
@@ -377,7 +389,7 @@ async function api(req, res, url) {
       await fs.mkdir(trash, { recursive: true, mode: 0o700 });
       if (!(await fs.lstat(trash)).isDirectory()) fail(400, 'Invalid Trash folder');
       const id = randomUUID(), destination = path.join(trash, id);
-      if (data.revision !== undefined && data.revision !== await trashRevision(full)) {
+      if (data.revision !== undefined && data.revision !== (await trashRevision(full)).revision) {
         fail(409, 'This path changed. Review it before moving it to Trash.');
       }
       await fs.rename(full, destination);

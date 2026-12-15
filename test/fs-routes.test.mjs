@@ -65,6 +65,28 @@ test('Explorer file actions validate paths, avoid collisions, and restore delete
     await fs.writeFile(path.join(project, 'nested', 'new.txt'), 'later');
     assert.equal((await request('delete', 'nested', { revision: preview.data.revision })).status, 409);
     assert.equal(await fs.readFile(path.join(project, 'nested', 'new.txt'), 'utf8'), 'later');
+    if (process.platform !== 'win32' && process.getuid() !== 0) {
+      const locked = path.join(project, 'nested', 'node_modules');
+      await fs.mkdir(locked);
+      await fs.chmod(locked, 0);
+      try {
+        const partial = await request('trash-preview', 'nested');
+        assert.equal(partial.status, 200);
+        assert.equal(partial.data.restricted, 1);
+        await fs.writeFile(path.join(project, 'nested', 'sibling.txt'), 'new');
+        assert.equal((await request('delete', 'nested', { revision: partial.data.revision })).status, 409);
+        const retry = await request('trash-preview', 'nested');
+        const moved = await request('delete', 'nested', { revision: retry.data.revision });
+        assert.equal(moved.status, 200);
+        assert.equal((await request('restore', '', { trashId: moved.data.trashId })).status, 200);
+      } finally { await fs.chmod(locked, 0o700); }
+      const readable = await request('trash-preview', 'nested');
+      assert.equal(readable.data.restricted, 0);
+      await fs.chmod(locked, 0);
+      try {
+        assert.equal((await request('delete', 'nested', { revision: readable.data.revision })).status, 409);
+      } finally { await fs.chmod(locked, 0o700); }
+    }
     const updated = await request('trash-preview', 'nested');
     assert.equal((await request('delete', 'nested', { revision: updated.data.revision })).status, 200);
     const filePreview = await request('trash-preview', 'baseline.txt');
