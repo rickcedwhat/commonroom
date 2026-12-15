@@ -435,7 +435,7 @@ function threadCard(thread) {
     </span>
     <strong>${escapeHtml(first.text)}</strong>
     <span class="thread-card-top">${badge(thread)}<small class="${draft ? 'draft-text' : ''}">${escapeHtml(preview)}</small>
-      ${thread.messages.length > 1 ? '<span>' + thread.messages.length + ' msgs</span>' : ''}</span></button>${timestamp(last.createdAt)}</div>`;
+      ${thread.messages.length > 1 ? '<span>' + thread.messages.length + ' msgs</span>' : ''}</span></button>${timestamp(last.createdAt, `thread:${thread.id}`)}</div>`;
 }
 function renderThreadList() {
   const project = state.threadsScope === 'all' || !state.file;
@@ -466,7 +466,7 @@ function renderThreadDetail(thread) {
     <button class="back-button" data-reattach="${thread.id}">Reattach to editor selection</button></details></div>
     <div class="messages" data-scroll-key="${escapeHtml(draftKey('detail', thread.id))}">
     ${thread.messages.map(m => `<div class="message" ${unread.has(m) ? `data-unread="${m.id}"` : ''}>
-      <div class="message-meta"><strong>${escapeHtml(m.author)}</strong>${unread.has(m) ? '<span class="new-reply">Unread</span>' : ''}${timestamp(m.createdAt)}</div>
+      <div class="message-meta"><strong>${escapeHtml(m.author)}</strong>${unread.has(m) ? '<span class="new-reply">Unread</span>' : ''}${timestamp(m.createdAt, `message:${thread.id}:${m.id}`)}</div>
       <p>${escapeHtml(m.text)}</p>${m.chatId ? `<small>Linked to Codex chat ${escapeHtml(m.chatId.slice(0, 8))}</small>` : ''}</div>`).join('')}</div>
     ${resolved ? '' : `<div class="reply-box"><textarea aria-label="Reply" id="reply-input" placeholder="Write a reply…"></textarea>
     <div class="thread-actions"><small>⌘/Ctrl + Enter</small><button class="primary-button" data-reply="${thread.id}">Reply</button></div></div>`}</div>`;
@@ -541,7 +541,11 @@ function renderPanel() {
   const scrollTop = state.panel === 'activity' ? panel.querySelector('.activity-list')?.scrollTop || 0 : panel.scrollTop;
   const focusedActivityList = state.panel === 'activity' && document.activeElement === panel.querySelector('.activity-list');
   panel.classList.toggle('activity-layout', state.panel === 'activity');
-  const focusedButton = panel.contains(document.activeElement) ? document.activeElement.closest('button') : null;
+  const active = panel.contains(document.activeElement) ? document.activeElement : null;
+  // A rebuilt menu closes. Remember its exact trigger, even for repeated paths.
+  const focusedButton = active?.closest('.activity-menu')
+    ? panel.querySelector('.activity-more[aria-expanded="true"]')
+    : active?.closest('button');
   const focusedRow = focusedButton?.closest('.event-row');
   const focusKey = focusedButton ? { id: focusedButton.id, eventId: focusedRow?.dataset.eventId, section: focusedRow?.dataset.section, action: focusedButton.dataset.action, reviewIds: focusedButton.dataset.reviewIds, activityPath: focusedButton.dataset.activityPath, thread: focusedButton.dataset.thread } : null;
   if (state.panel === 'activity') {
@@ -562,7 +566,7 @@ function renderPanel() {
   syncThreadPreview();
   if (state.panel === 'activity') panel.querySelector('.activity-list').scrollTop = scrollTop;
   else panel.scrollTop = scrollTop;
-  if (focusKey?.id) panel.querySelector(`#${focusKey.id}`)?.focus({ preventScroll: true });
+  if (focusKey?.id) panel.querySelector(`#${CSS.escape(focusKey.id)}`)?.focus({ preventScroll: true });
   else if (focusKey?.eventId) {
     const row = [...panel.querySelectorAll('.event-row')].find(el => el.dataset.eventId === focusKey.eventId && el.dataset.section === focusKey.section);
     const button = focusKey.reviewIds ? [...(row?.querySelectorAll('[data-review-ids]') || [])].find(el => el.dataset.reviewIds === focusKey.reviewIds) : focusKey.activityPath ? [...(row?.querySelectorAll('[data-activity-path]') || [])].find(el => el.dataset.activityPath === focusKey.activityPath) : row?.querySelector(`[data-action="${focusKey.action}"]`);

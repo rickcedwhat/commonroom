@@ -38,3 +38,12 @@ test('summary controls match visible members and keep unavailable history inert'
   assert.match(render('review:group'), /data-review-ids="one"/);
   assert.doesNotMatch(render('review:group'), /activity-summary-files/);
 });
+
+test('timestamp identity follows the owning record across updates and duplicate times', () => {
+  const time = '2026-12-15T00:00:01Z';
+  const id = (key, date = time) => timestamp(date, key).match(/ id="([^"]+)"/)[1];
+  const keys = ['thread:a', 'message:a:b', 'message:a:c', 'review:a', 'history:a'];
+  assert.equal(new Set(keys.map(key => id(key))).size, keys.length);
+  assert.equal(id('thread:a'), id('thread:a', '2026-12-15T00:02:01Z'));
+  assert.ok(!id('history:a"b').includes('"'));
+});

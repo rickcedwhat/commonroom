@@ -91,7 +91,7 @@ export function activityPanel(state, collapsed, escape) {
         ${icon(type)}<span class="event-copy"><strong>${escape(title)}</strong><small>${escape(description)}</small></span>
         ${items.length ? stats([path]) : ''}
       </${tag}>
-      ${more}${child ? '' : timestamp(event.updatedAt || event.createdAt)}
+      ${more}${child ? '' : timestamp(event.updatedAt || event.createdAt, `${section}:${id}`)}
       ${reviewButton(items, 'Mark all current changes in ' + path + ' reviewed')}
     </div>`;
   }
@@ -109,7 +109,7 @@ export function activityPanel(state, collapsed, escape) {
       <button class="event-card" data-action="toggle" data-summary-toggle="${escape(key)}" aria-expanded="${open}" title="${escape(join(event.title, event.description))}">
         ${icon('summary')}<span class="event-copy"><strong>${escape(event.title)}</strong>
         <small>${escape(event.actor)} · ${files.size} file${files.size === 1 ? '' : 's'} ${complete ? stats([...files.keys()]) : ''}</small></span>
-      </button>${timestamp(event.createdAt)}
+      </button>${timestamp(event.createdAt, `${section}:${event.id}`)}
       ${complete ? reviewButton(items, 'Mark ' + event.title + ' reviewed') : ''}
     </div>${open ? `<div class="activity-summary-files">${[...files.values()].map(item => row(item, section, true)).join('')}</div>` : ''}`;
   }

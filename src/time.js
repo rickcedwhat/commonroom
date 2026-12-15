@@ -10,12 +10,13 @@ export function elapsed(value, now = Date.now()) {
   return format.format(Math.max(0, Math.floor(age / size)));
 }
 
-export function timestamp(value) {
+export function timestamp(value, key = '') {
   const label = elapsed(value);
   if (!label) return '';
   const date = new Date(value);
   const full = exact.format(date);
-  return `<button class="time-stamp" aria-label="${full}"><time datetime="${date.toISOString()}">${label}</time></button>`;
+  const id = key ? ` id="time-${encodeURIComponent(key)}"` : '';
+  return `<button class="time-stamp"${id} aria-label="${full}"><time datetime="${date.toISOString()}">${label}</time></button>`;
 }
 
 export function installTimes(panel) {
