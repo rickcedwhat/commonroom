@@ -1,3 +1,5 @@
+import { mountPanelTabs } from './panel-tabs.tsx';
+import { readSidebar } from './sidebar-api.ts';
 import { activityPanel } from './activity.js';
 import { timestamp, installTimes } from './time.js';
 import { folderChain, installBreadcrumbs } from './explorer.js';
@@ -75,9 +77,16 @@ $('#app').innerHTML = `
         <div class="statusbar"><span id="cursor-position">Line 1, Column 1</span><span class="status-spacer"></span><span id="language-label">Text</span><span id="status-help">⌘⌥M to comment</span></div>
       </main>
       <div id="panel-resizer" class="pane-resizer" role="separator" aria-label="Resize side panel" aria-orientation="vertical" tabindex="0"></div>
-      <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs"><button data-panel="activity" class="selected">Activity</button><button data-panel="threads">Threads</button><button data-panel="context">Context</button></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content" tabindex="0" role="region" aria-label="Side panel content"></div></aside>
+      <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs"></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content" tabindex="0" role="region" aria-label="Side panel content"></div></aside>
     </div>
   </div>`;
+
+const renderPanelTabs = mountPanelTabs($('.panel-tabs'), panel => {
+  state.activeThread = null;
+  showPanel(panel);
+  updateUrl();
+});
+renderPanelTabs(state.panel);
 
 const editor = monaco.editor.create($('#editor'), {
   value: '', language: 'plaintext', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'vs-dark' : 'vs',
@@ -530,9 +539,7 @@ function renderComposer() {
     <div class="composer-foot"><button class="back-button" data-retarget>Use current selection</button><button class="primary-button" id="post-comment" ${submitting.has(draft.key) ? 'disabled' : ''}>${draft.thread ? 'Reattach' : 'Post thread'}</button></div></div>`;
 }
 function renderPanel() {
-  $('.panel-tabs [data-panel="activity"]').classList.toggle('selected', state.panel === 'activity');
-  $('.panel-tabs [data-panel="threads"]').classList.toggle('selected', state.panel === 'threads');
-  $('.panel-tabs [data-panel="context"]').classList.toggle('selected', state.panel === 'context');
+  renderPanelTabs(state.panel);
   const panel = $('#panel-content');
   const prior = panel.querySelector('[data-scroll-key]');
   const anchorOpen = panel.querySelector('.anchor-menu')?.open;
@@ -581,7 +588,7 @@ let sideRequest = 0;
 async function refreshSide(renderExplorer = true, treeChanged = false) {
   const request = ++sideRequest;
   const projectId = state.project;
-  const [threads, events, review, context] = await Promise.all([api(`/api/threads?${projectQuery()}`), api(`/api/events?${projectQuery()}`), api(`/api/review?${projectQuery()}`), api(`/api/context?${projectQuery()}`)]);
+  const { threads, events, review, context } = await readSidebar(projectId, api);
   if (projectId !== state.project || request !== sideRequest) return;
   const radio = document.activeElement?.name === 'anchor' ? document.activeElement.value : null;
   const draftIds = ['comment-input', 'reply-input', 'context-title', 'context-text'];
@@ -1225,7 +1232,6 @@ installTabMenu($('#file-tabs'), {
 });
 $('#file-tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]')?.dataset.closeTab; if (close) { closeTab(close); return; } const file = e.target.closest('[data-tab]')?.dataset.tab; if (file) openFile(file); });
 $('#files-toggle').onclick = () => $('.explorer').classList.toggle('mobile-open');
-$('.panel-tabs').addEventListener('click', e => { const panel = e.target.closest('[data-panel]')?.dataset.panel; if (panel) { state.activeThread = null; showPanel(panel); updateUrl(); } });
 installTimes($('#panel-content'));
 function openActivityMenu(target) {
   const { path, available } = target.dataset;

@@ -73,3 +73,13 @@ In clients without card support, include the returned plain URL alongside the an
 ## Current scope
 
 State lives in ignored `.commonroom/state.json`, while source files remain in their original repositories. The app reads and writes existing text files up to 1 MB. Symbol anchors follow a declaration when it has one unambiguous match in the file; uncertain anchors are flagged in stored state. Project scans observe external text changes and new paths; agent reports can attribute matching observations. Review baselines and current file snapshots are stored locally so removed text can be shown later. Agent summaries replace grouped raw edits in the activity view without deleting those edit records.
+
+## Frontend development
+
+The frontend is moving to React and TypeScript in small steps (#72). Vite handles TSX. Run `npm run typecheck` separately to check the strict TypeScript files in `src`. Existing JavaScript stays in place until its surface migrates.
+
+- `src/main.js` owns the current project, navigation, Monaco models, polling and stale-response checks. It passes the active panel and a selection callback to `src/panel-tabs.tsx`.
+- React owns the children of `.panel-tabs` for the lifetime of the page. The legacy renderer still owns `#panel-content`. Keep React roots outside any container replaced by legacy rendering. For the Activity pilot, give its contents a dedicated mount and reuse the existing poll results.
+- `src/sidebar-api.ts` describes the four sidebar read responses and uses the existing request helper. These are compile-time contracts. Keep them in sync with the server routes.
+
+Run `npm test` for the Node suite. For browser regressions, run `npx playwright install chromium` once, then `npm run test:browser`. Alternatively, use `PLAYWRIGHT_CHANNEL=chrome npm run test:browser` with an installed Chrome. Playwright builds the production frontend and starts a separate loopback server per test with a temporary project, dashboard configuration and state file. No running dashboard is required.
