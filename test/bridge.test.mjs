@@ -98,6 +98,8 @@ test('MCP reads establish baselines and agent questions stay in their session pr
   const line = fresh.content.split('\n').findIndex(text => text.includes('false')) + 1;
   const decision = await call('create_thread', { ...question, revision: fresh.hash, anchor: { kind: 'line', line } });
   assert.equal(decision.thread.anchor.snippet, 'const ready = false;');
+  const followUp = await call('reply', { sessionId, threadId, text: 'Another decision', requestReply: true });
+  assert.equal(followUp.thread.messages.at(-1).requestReply, true);
   await call('end_session', { sessionId });
   await call('create_thread', { ...question, revision: after.hash }, true);
 });

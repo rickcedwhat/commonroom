@@ -51,13 +51,13 @@ server.registerResource('Thread card', cardUri, { mimeType }, async () => ({
 }));
 
 server.registerTool('commonroom_reply', {
-  description: 'Post an explicitly requested reply to an open thread. Include the returned thread URL in chat when cards are unavailable. Use commonroom_link for navigation alone.',
-  inputSchema: { threadId: z.string().min(1), sessionId: z.string().min(1), text: z.string().trim().min(1).max(10000) },
+  description: 'Post an explicitly requested reply to an open thread. Set requestReply to true only for a new decision the human must make. Include the returned thread URL in chat when cards are unavailable. Use commonroom_link for navigation alone.',
+  inputSchema: { threadId: z.string().min(1), requestReply: z.boolean().optional(), sessionId: z.string().min(1), text: z.string().trim().min(1).max(10000) },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   _meta: { ui: { resourceUri: cardUri } },
-}, async ({ threadId, sessionId, text }) => {
+}, async ({ threadId, sessionId, text, requestReply }) => {
   try {
-    const { thread } = await request(`/api/threads/${encodeURIComponent(threadId)}/reply`, 'POST', { author: 'agent', sessionId, text });
+    const { thread } = await request(`/api/threads/${encodeURIComponent(threadId)}/reply`, 'POST', { author: 'agent', sessionId, text, requestReply });
     const { projectId: project, path: file, anchor } = thread;
     const line = anchor.uncertain ? null : anchor.line;
     const url = new URL(origin);
