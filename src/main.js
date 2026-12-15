@@ -36,7 +36,7 @@ const state = {
   file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], contextNotes: [],
   panel: 'activity', panelOpen: true, threadFilter: 'open', threadsScope: 'all', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
-  reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: true, conflict: false, tabs: [], openRequestId: 0,
+  reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
 };
 const collapsedActivity = new Set();
 const $ = selector => document.querySelector(selector);

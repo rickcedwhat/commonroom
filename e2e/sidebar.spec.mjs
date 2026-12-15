@@ -84,7 +84,7 @@ const test = base.extend({
       await page.goto(origin + '/?project=fixture&file=demo.ts');
       await expect(page.locator('.monaco-editor .view-line').first()).toBeVisible();
       if (seedActivity) await expect(page.locator('.activity-summary')).toBeVisible();
-      else if (!seedTree) await expect(page.locator('.event-row')).toHaveCount(3);
+      else if (!seedTree) await expect(page.locator('.activity-list')).toContainText('You’re caught up.');
       // Add context from a second client so the normal poll sees a changed snapshot.
       await use(async () => {
         const response = await page.request.post(origin + '/api/context', {
@@ -103,7 +103,21 @@ const test = base.extend({
   },
 });
 
+test('Activity keeps history opt-in when nothing is pending', async ({ page, workspace }) => {
+  const pending = page.locator('#activity-pending');
+  const history = page.locator('.activity-list .event-row');
+  await expect(pending).toHaveAttribute('aria-pressed', 'true');
+  await expect(history).toHaveCount(0);
+  await page.locator('#activity-all').click();
+  await expect(history).toHaveCount(3);
+  await page.reload();
+  await expect(pending).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.activity-list')).toContainText('You’re caught up.');
+  await expect(history).toHaveCount(0);
+});
+
 test('Activity keeps the correct menu trigger and timestamp on repeated paths', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
   const row = page.locator('[data-event-id="msg-1"]');
   const trigger = row.locator('.activity-more');
   await row.hover();
@@ -190,6 +204,7 @@ test.describe('pending Activity', () => {
       if (request.method() === 'POST' && path.startsWith('/api/review')) writes.push([path, request.postDataJSON()]);
     });
     const panel = page.getByRole('tabpanel', { name: 'Activity' });
+    await page.locator('#activity-all').click();
     const missing = panel.locator('[data-event-id="missing"]');
     await expect(missing.locator('.event-card')).toContainText('Thread unavailable');
     await expect(missing.locator('button.event-card')).toHaveCount(0);
@@ -216,6 +231,7 @@ test.describe('pending Activity', () => {
 
   test('polling keeps the same scrolled list and focused timestamp at 240px', async ({ page, workspace }) => {
     await page.locator('#side-panel').evaluate(el => el.style.setProperty('width', '240px', 'important'));
+    await page.locator('#activity-all').click();
     const list = page.locator('.activity-list');
     const time = list.locator('[data-event-id="context-6"] .time-stamp');
     await time.scrollIntoViewIfNeeded();
@@ -233,6 +249,7 @@ test.describe('pending Activity', () => {
 });
 
 test('a delayed Activity response cannot repopulate another project', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const routePattern = '**/api/events?project=fixture';
@@ -278,6 +295,7 @@ test('a delayed Activity response cannot repopulate another project', async ({ p
 });
 
 test('reply submission preserves edits made during the write and keeps drafts scoped', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
   await page.locator('[data-event-id="msg-1"] .event-card').click();
   await expect(page).toHaveURL(/thread=discussion/);
   const input = page.getByRole('textbox', { name: 'Reply' });
@@ -449,11 +467,13 @@ test('delete a comment without deleting replies, then delete a resolved discussi
   await expect(page.locator('#notice')).toContainText('no longer available');
   await expect(page.locator('.comment-glyph')).toHaveCount(0);
   await page.getByRole('tab', { name: 'Activity' }).click();
+  await page.locator('#activity-all').click();
   await expect(page.locator('[data-event-id="msg-1"]')).toContainText('Thread unavailable');
   await expect(page.locator('[data-event-id="msg-1"] button.event-card')).toHaveCount(0);
 });
 
 test('a concurrent reply invalidates the thread confirmation', async ({ page, workspace }) => {
+  await page.locator('#activity-all').click();
   await page.locator('[data-event-id="msg-1"] .event-card').click();
   await page.locator('.delete-thread').click();
   const response = await page.request.post(new URL('/api/threads/discussion/reply', page.url()).href,
@@ -594,6 +614,7 @@ test('a long draft path fits both themes and a changed draft survives confirmati
 test.describe('Explorer tree', () => {
   test.use({ seedTree: true });
   test('folder counts, arrows, focus and scroll survive project links and refresh', async ({ page, workspace }) => {
+    await page.locator('#activity-all').click();
     const tree = page.locator('#file-tree');
     const src = tree.locator('[data-folder="src"] > summary');
     const file = tree.locator('[data-file^="src/"]');
