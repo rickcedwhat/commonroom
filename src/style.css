@@ -131,6 +131,7 @@
 .crumb-menu button:not([hidden]) { display:block; width:100%; text-align:left; white-space:normal; overflow-wrap:anywhere }
 
 /* Activity */
+.activity-root { display:contents }
 .activity-toolbar,.activity-section,.event-row,.event-card { display:flex; align-items:center; min-width:0 }
 .activity-toolbar,.activity-section,.event-row { border-bottom:1px solid var(--border) }
 .activity-toolbar { gap:6px; padding:6px 9px; background:var(--surface); font-size:13px }
@@ -141,7 +142,7 @@
 .activity-toolbar button[aria-pressed=true] { background:var(--surface); color:var(--text); box-shadow:0 1px 4px #0002; font-weight:600 }
 .activity-section { min-height:35px; justify-content:space-between; color:var(--muted); font-size:11px; padding:4px 8px 4px 13px; font-weight:500 }
 .activity-section button { color:var(--accent); font-weight:500 }
-.panel-content .activity-list { padding:0 0 12px; container-type:inline-size }
+.panel-content .activity-list { padding:0 0 12px; container-type:inline-size; overflow-anchor:none }
 .event-row { background:var(--surface); padding:0 9px; gap:4px; min-height:54px }
 .event-row.current { box-shadow:inset 3px 0 var(--accent); background:var(--accent-soft) }
 .event-row:has(button.event-card:hover),.event-row:focus-within,.activity-more:hover,.activity-section button:hover { background:var(--accent-soft) }

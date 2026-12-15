@@ -1,6 +1,6 @@
 import { mountPanelTabs } from './panel-tabs.tsx';
 import { readSidebar } from './sidebar-api.ts';
-import { activityPanel } from './activity.js';
+import { mountActivity } from './activity-panel.tsx';
 import { timestamp, installTimes } from './time.js';
 import { folderChain, installBreadcrumbs } from './explorer.js';
 import { installTabMenu, revealActiveTab, tabParents } from './tabs.js';
@@ -546,19 +546,24 @@ function renderPanel() {
   const anchorOpen = panel.querySelector('.anchor-menu')?.open;
   if (prior) threadScroll.set(prior.dataset.scrollKey, prior.scrollTop);
   panel.classList.toggle('inbox-layout', state.panel === 'threads');
-  const scrollTop = state.panel === 'activity' ? panel.querySelector('.activity-list')?.scrollTop || 0 : panel.scrollTop;
-  const focusedActivityList = state.panel === 'activity' && document.activeElement === panel.querySelector('.activity-list');
   panel.classList.toggle('activity-layout', state.panel === 'activity');
-  const active = panel.contains(document.activeElement) ? document.activeElement : null;
-  // A rebuilt menu closes. Remember its exact trigger, even for repeated paths.
-  const focusedButton = active?.closest('.activity-menu')
-    ? panel.querySelector('.activity-more[aria-expanded="true"]')
-    : active?.closest('button');
-  const focusedRow = focusedButton?.closest('.event-row');
-  const focusKey = focusedButton ? { id: focusedButton.id, eventId: focusedRow?.dataset.eventId, section: focusedRow?.dataset.section, action: focusedButton.dataset.action, reviewIds: focusedButton.dataset.reviewIds, activityPath: focusedButton.dataset.activityPath, thread: focusedButton.dataset.thread } : null;
   if (state.panel === 'activity') {
-    panel.innerHTML = activityPanel(state, collapsedActivity, escapeHtml);
-  } else if (state.panel === 'threads') {
+    if (!activityRoot) {
+      const host = document.createElement('div');
+      host.className = 'activity-root';
+      panel.replaceChildren(host);
+      activityRoot = mountActivity(host);
+    }
+    renderActivity();
+    syncThreadPreview();
+    return;
+  }
+  activityRoot?.unmount();
+  activityRoot = null;
+  const scrollTop = panel.scrollTop;
+  const active = panel.contains(document.activeElement) ? document.activeElement.closest('button') : null;
+  const focusKey = active && { id: active.id, thread: active.dataset.thread };
+  if (state.panel === 'threads') {
     const selected = state.threads.find(t => t.id === state.activeThread);
     panel.innerHTML = selected ? renderThreadDetail(selected) : renderThreadList();
     const list = panel.querySelector('[data-scroll-key]');
@@ -572,16 +577,9 @@ function renderPanel() {
   }
   restoreForms(panel);
   syncThreadPreview();
-  if (state.panel === 'activity') panel.querySelector('.activity-list').scrollTop = scrollTop;
-  else panel.scrollTop = scrollTop;
+  panel.scrollTop = scrollTop;
   if (focusKey?.id) panel.querySelector(`#${CSS.escape(focusKey.id)}`)?.focus({ preventScroll: true });
-  else if (focusKey?.eventId) {
-    const row = [...panel.querySelectorAll('.event-row')].find(el => el.dataset.eventId === focusKey.eventId && el.dataset.section === focusKey.section);
-    const button = focusKey.reviewIds ? [...(row?.querySelectorAll('[data-review-ids]') || [])].find(el => el.dataset.reviewIds === focusKey.reviewIds) : focusKey.activityPath ? [...(row?.querySelectorAll('[data-activity-path]') || [])].find(el => el.dataset.activityPath === focusKey.activityPath) : row?.querySelector(`[data-action="${focusKey.action}"]`);
-    button?.focus({ preventScroll: true });
-  }
   else if (focusKey?.thread) [...panel.querySelectorAll('[data-thread]')].find(el => el.dataset.thread === focusKey.thread)?.focus({ preventScroll: true });
-  else if (focusedActivityList) panel.querySelector('.activity-list')?.focus({ preventScroll: true });
 }
 function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); const list = $('#panel-content .activity-list'); if (list) list.scrollTop = 0; else $('#panel-content').scrollTop = 0; editor.layout(); }
 function hidePanel() { state.panelOpen = false; syncThreadPreview(); $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
@@ -625,8 +623,7 @@ function highlightActivityRange(line, endLine = line) {
   editor.revealLineInCenter(start);
   editor.setPosition({ lineNumber: start, column: 1 });
 }
-async function openActivityLocation(path, line, endLine, directory, missing) {
-  if (missing) return missingLocation(`${path} was deleted. Its original location is no longer on disk.`);
+async function openActivityLocation(path, line, endLine, directory) {
   if (directory) return revealFolder(path);
   const projectId = state.project;
   const nextRequestId = state.openRequestId + 1;
@@ -1102,7 +1099,9 @@ $('#project-select').onchange = async e => {
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
-  state.tree = [];
+  state.tree = []; state.events = []; state.pending = []; state.summaries = []; state.counts = {};
+  state.contextNotes = []; state.sideSignature = null;
+  renderActivity();
   renderTree();
   renderTabs();
   $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
@@ -1234,132 +1233,83 @@ installTabMenu($('#file-tabs'), {
 $('#file-tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]')?.dataset.closeTab; if (close) { closeTab(close); return; } const file = e.target.closest('[data-tab]')?.dataset.tab; if (file) openFile(file); });
 $('#files-toggle').onclick = () => $('.explorer').classList.toggle('mobile-open');
 installTimes($('#panel-content'));
-function openActivityMenu(target) {
-  const { path, available } = target.dataset;
-  const menu = document.createElement('div');
-  menu.className = 'explorer-menu activity-menu';
-  const reveal = state.platform === 'darwin' ? 'Reveal in Finder' : state.platform === 'win32' ? 'Show in File Explorer' : 'Show in file manager';
-  menu.innerHTML = path ? `<small>${escapeHtml(path)}</small><button data-copy-file="${escapeHtml(path)}">Copy path</button>
-    ${available === 'true' ? `<button data-reveal="${escapeHtml(path)}">${reveal}</button>` : ''}`
-    : '<strong>Agent setup</strong><small>Run <code>npm run bridge</code> in Commonroom so agents can report their edits. Unattributed changes were detected on disk.</small><button id="copy-bridge">Copy setup</button>';
-  target.setAttribute('aria-expanded', 'true');
-  $('#panel-content').append(menu);
-  const box = target.getBoundingClientRect();
-  menu.style.left = Math.max(4, box.right - menu.offsetWidth) + 'px';
-  menu.style.top = (box.bottom + menu.offsetHeight < innerHeight ? box.bottom : Math.max(4, box.top - menu.offsetHeight)) + 'px';
-  menu.querySelector('button').focus({ preventScroll: true });
+async function copyAgentSetup() {
+  const directory = state.projects.find(p => p.id === state.project)?.directory || state.project;
+  const instructions =
+    `Run npm run bridge from Commonroom. For ${directory} use project ${JSON.stringify(state.project)}. ` +
+    'Call commonroom_read_file(project, path) before editing, then commonroom_start_session(project, agent). ' +
+    'Edit locally, call commonroom_report_change(sessionId, path) for each edit and commonroom_summarize_edits for related changes. ' +
+    'For a decision, call commonroom_read_file(project, path) again immediately before commonroom_create_thread. ' +
+    'Choose the anchor from that response’s content and use its hash as revision. Pass sessionId, path, text, revision and anchor to commonroom_create_thread. ' +
+    'Check commonroom_context for replies. Finish with commonroom_end_session(sessionId).';
+  try { await navigator.clipboard.writeText(instructions); notice('Agent instructions copied.'); } catch { notice('Could not copy instructions.', 'error'); }
 }
-function closeActivityMenu(restore = false) {
-  const menu = $('.activity-menu');
-  if (!menu) return;
-  const target = $('.activity-more[aria-expanded="true"]');
-  target?.setAttribute('aria-expanded', 'false');
-  menu.remove();
-  if (restore) target?.focus({ preventScroll: true });
+
+const reviewingProjects = new Set();
+let activityRoot = null;
+
+async function reviewActivity(project, action) {
+  if (state.project !== project || reviewingProjects.has(project)) return;
+  reviewingProjects.add(project);
+  renderActivity();
+  try {
+    if (action.kind === 'undo') {
+      await api('/api/review/undo', { method: 'POST', body: JSON.stringify({ project, id: action.id }) });
+      if (project === state.project && state.undoId === action.id) state.undoId = null;
+    } else {
+      const versions = Object.fromEntries(action.items.map(item => [item.id, item.afterHash]));
+      const all = action.kind === 'all';
+      const data = await api(all ? '/api/review' : '/api/review/items', {
+        method: 'POST',
+        body: JSON.stringify({ project, versions, eventIds: all ? undefined : Object.keys(versions) }),
+      });
+      if (project === state.project) state.undoId = (all ? data.checkpoint : data.review).id;
+    }
+  } catch (error) {
+    if (project === state.project) notice(error.message, 'error');
+  }
+  try {
+    if (project === state.project) await refreshSide();
+  } catch {
+    if (project === state.project) notice('Could not refresh Activity. Reload before reviewing more changes.', 'error');
+  } finally {
+    reviewingProjects.delete(project);
+    if (project === state.project) renderActivity();
+  }
 }
-document.addEventListener('pointerdown', e => {
-  if (!e.target.closest('.activity-menu,.activity-more')) closeActivityMenu();
-});
-document.addEventListener('focusin', e => {
-  if (!e.target.closest('.activity-menu,.activity-more')) closeActivityMenu();
-});
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') closeActivityMenu(true);
-});
-window.addEventListener('resize', () => closeActivityMenu());
-$('#panel-content').addEventListener('scroll', e => {
-  if (e.target.matches('.activity-list')) closeActivityMenu();
-}, true);
+
+function renderActivity() {
+  if (!activityRoot) return;
+  const { project, file, platform, tree, threads, pending, events, summaries, counts, undoId, showHistory } = state;
+  activityRoot.render({
+    project, file, platform, tree, threads, pending, events, summaries, counts, undoId, showHistory,
+    collapsed: new Set(collapsedActivity), busy: reviewingProjects.has(project),
+    onFilter(history) { state.showHistory = history; renderActivity(); },
+    onToggle(key) {
+      if (collapsedActivity.has(key)) collapsedActivity.delete(key);
+      else collapsedActivity.add(key);
+      renderActivity();
+    },
+    onLocation: openActivityLocation,
+    onThread: openThread,
+    onReview: action => reviewActivity(project, action),
+    onSetup: copyAgentSetup,
+    async onCopy(path) {
+      try { await navigator.clipboard.writeText(path); notice('Path copied.'); }
+      catch { notice('Could not copy the path.', 'error'); }
+    },
+    async onReveal(path) {
+      try { await api('/api/reveal', { method: 'POST', headers: { 'X-Commonroom': 'reveal' }, body: JSON.stringify({ project, path }) }); }
+      catch (error) { if (project === state.project) notice(error.message, 'error'); }
+    },
+  });
+}
+
 $('#panel-content').addEventListener('click', async e => {
+  if (state.panel === 'activity') return;
   const target = e.target.closest('button'); if (!target) return;
-  if (target.classList.contains('activity-more')) {
-    const wasOpen = target.getAttribute('aria-expanded') === 'true';
-    closeActivityMenu();
-    if (!wasOpen) openActivityMenu(target);
-    return;
-  }
-  if (target.closest('.activity-menu')) closeActivityMenu(true);
-  if (target.dataset.copyFile) {
-    try { await navigator.clipboard.writeText(target.dataset.copyFile); notice('Path copied.'); }
-    catch { notice('Could not copy the path.', 'error'); }
-    return;
-  }
-  if (target.dataset.reveal) {
-    try { await api('/api/reveal', { method: 'POST', headers: { 'X-Commonroom': 'reveal' }, body: JSON.stringify({ project: state.project, path: target.dataset.reveal }) }); }
-    catch (error) { notice(error.message, 'error'); }
-    return;
-  }
-  if (target.id === 'activity-all' || target.id === 'activity-pending') {
-    state.showHistory = target.id === 'activity-all';
-    renderPanel();
-    return;
-  }
-  if (target.id === 'undo-review') {
-    const { project, undoId } = state;
-    target.disabled = true;
-    try {
-      await api('/api/review/undo', { method: 'POST', body: JSON.stringify({ project, id: undoId }) });
-      if (project === state.project && state.undoId === undoId) state.undoId = null;
-    } catch (error) {
-      if (project === state.project) notice(error.message, 'error');
-    }
-    if (project === state.project) {
-      try { await refreshSide(); }
-      catch { notice('Could not refresh Activity. Reload before reviewing more changes.', 'error'); }
-      finally { target.disabled = false; }
-    }
-    return;
-  }
-  if (target.id === 'mark-reviewed') {
-    const project = state.project;
-    const versions = Object.fromEntries(pendingEvents().map(event => [event.id, event.afterHash]));
-    target.disabled = true;
-    try {
-      const { checkpoint } = await api('/api/review', { method: 'POST', body: JSON.stringify({ project, versions }) });
-      if (project === state.project) state.undoId = checkpoint.id;
-    } catch (error) {
-      if (project === state.project) notice(error.message, 'error');
-    }
-    if (project !== state.project) return;
-    try { await refreshSide(); }
-    catch { if (project === state.project) notice('Could not refresh Activity. Reload before reviewing more changes.', 'error'); }
-    finally { target.disabled = false; }
-    return;
-  }
-  if (target.dataset.reviewIds) {
-    target.disabled = true;
-    const project = state.project;
-    try {
-      const { review } = await api('/api/review/items', { method: 'POST', body: JSON.stringify({ project, eventIds: target.dataset.reviewIds.split(','), versions: JSON.parse(target.dataset.reviewVersions) }) });
-      if (project === state.project) { state.undoId = review.id; await refreshSide(); }
-    }
-    catch (error) { notice(error.message, 'error'); target.disabled = false; await refreshSide(); }
-    return;
-  }
-  if (target.dataset.summaryToggle) {
-    if (collapsedActivity.has(target.dataset.summaryToggle)) collapsedActivity.delete(target.dataset.summaryToggle);
-    else collapsedActivity.add(target.dataset.summaryToggle);
-    renderPanel(); return;
-  }
-  if (target.dataset.activityPath) { await openActivityLocation(target.dataset.activityPath, Number(target.dataset.activityLine) || 1, Number(target.dataset.activityEnd) || 1, target.dataset.activityDirectory === 'true', target.dataset.activityMissing === 'true'); return; }
-  if (target.id === 'copy-bridge') {
-    const directory = state.projects.find(p => p.id === state.project)?.directory || state.project;
-    const instructions =
-      `Run npm run bridge from Commonroom. For ${directory} use project ${JSON.stringify(state.project)}. ` +
-      'Call commonroom_read_file(project, path) before editing, then commonroom_start_session(project, agent). ' +
-      'Edit locally, call commonroom_report_change(sessionId, path) for each edit and commonroom_summarize_edits for related changes. ' +
-      'For a decision, call commonroom_read_file(project, path) again immediately before commonroom_create_thread. ' +
-      'Choose the anchor from that response’s content and use its hash as revision. Pass sessionId, path, text, revision and anchor to commonroom_create_thread. ' +
-      'Check commonroom_context for replies. Finish with commonroom_end_session(sessionId).';
-    try { await navigator.clipboard.writeText(instructions); notice('Agent instructions copied.'); } catch { notice('Could not copy instructions.', 'error'); }
-    return;
-  }
   if (target.id === 'add-context' || target.dataset.reply) return postPanelForm(target);
   if (target.dataset.scope) { state.threadsScope = target.dataset.scope; renderPanel(); return; }
-  if (target.dataset.eventThread) {
-    const thread = state.threads.find(t => t.id === target.dataset.eventThread);
-    if (thread) return openThread(thread);
-  }
   if (target.dataset.filter) { state.threadFilter = target.dataset.filter; renderPanel(); return; }
   if (target.dataset.thread) {
     const thread = state.threads.find(t => t.id === target.dataset.thread);
