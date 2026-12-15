@@ -643,6 +643,7 @@ test('project shortcuts validate, pin, replace, edit and remove safely', async (
   await expect(dialog).toBeVisible();
   await dialog.getByLabel('URL').fill('http://localhost:5173');
   await dialog.locator('.save-link').click();
+  await expect(links.getByRole('button', { name: 'View all' })).toBeFocused();
   await expect(links.locator('a')).toHaveAttribute('rel', 'noopener noreferrer');
   await expect(links.locator('a')).toHaveAttribute('target', '_blank');
   await click('View all');
@@ -675,6 +676,7 @@ test('project shortcuts validate, pin, replace, edit and remove safely', async (
   await expect(dialog).toBeVisible();
   await click('Remove');
   await page.locator('dialog.confirmation .danger-button').click();
+  await expect(links.getByRole('button', { name: 'Back to files' })).toBeFocused();
   await expect(links).not.toContainText('Preview');
   await click('Back to files');
   await expect(links.locator('a')).toHaveCount(1);

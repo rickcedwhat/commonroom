@@ -138,7 +138,7 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
     };
   }, [key, dialog]);
 
-  function write(changes: Partial<Preferences>) {
+  function write(changes: Partial<Preferences>, focusAfter: HTMLButtonElement | null = null) {
     if (!host.current?.isConnected) return;
     try {
       const latest = localStorage.getItem(key);
@@ -150,15 +150,22 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
       }
       const next = JSON.stringify({ ...prefs, ...changes });
       localStorage.setItem(key, next);
-      setRaw(next);
-      setDialog(undefined);
+      const commit = () => {
+        setRaw(next);
+        setDialog(undefined);
+      };
+      // First pin and removal unmount the opener. Focus a surviving control after the dialog closes.
+      if (focusAfter) {
+        flushSync(commit);
+        if (focusAfter.isConnected) focusAfter.focus();
+      } else commit();
     } catch { report('Could not save project links in this browser.'); }
   }
 
   async function remove(link: Link) {
     if (await confirmAction({ title: 'Remove project link?', path: link.name, quote: link.url,
       detail: 'This removes the shortcut from this project in this browser.', action: 'Remove link' })) {
-      write({ links: links.filter(item => item.id !== link.id), pins: pins.filter(id => id !== link.id) });
+      write({ links: links.filter(item => item.id !== link.id), pins: pins.filter(id => id !== link.id) }, back.current);
     }
   }
 
@@ -206,7 +213,7 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
     {dialog && <LinkDialog dialog={dialog} pinned={pinned} close={() => setDialog(undefined)}
       remove={remove} replace={id => write({ pins: pins.map(pin => pin === id ? dialog.link!.id : pin), collapsed: false })}
       save={link => write(dialog.link ? { links: links.map(item => item.id === link.id ? link : item) }
-        : { links: [...links, link], pins: pins.length < 2 ? [...pins, link.id] : pins, collapsed: false })}/>}
+        : { links: [...links, link], pins: pins.length < 2 ? [...pins, link.id] : pins, collapsed: false }, viewAll.current)}/>}
   </div>;
 }
 
