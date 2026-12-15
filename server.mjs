@@ -183,6 +183,38 @@ async function projectTree(project) {
   const visible = items => items.filter(item => !excluded.has(item.path)).map(item => item.children ? { ...item, children: visible(item.children) } : item);
   return visible(nodes);
 }
+// Keep only the most recent review per project, for this server session.
+const lastReviews = new Map();
+function reviewSnapshot(state, project, id) {
+  return { id, checkpoint: state.checkpoints[project], reviewed: [...(state.reviewedEvents[project] || [])],
+    bases: { ...state.reviewBases[project] } };
+}
+
+const countsCache = new Map();
+function pendingCounts(project, pending) {
+  const counts = Object.create(null);
+  const next = new Map();
+  for (const relative of new Set(pending.map(item => item.path))) {
+    const base = store.state.reviewBases[project]?.[relative];
+    const key = store.key(project, relative);
+    const current = store.state.snapshots[key]?.content;
+    if (typeof base !== 'string' || typeof current !== 'string') continue;
+    const prior = countsCache.get(key);
+    if (prior && prior.base === base && prior.current === current) {
+      next.set(key, prior);
+      counts[relative] = prior.count;
+      continue;
+    }
+    const hunks = lineDiff(base, current);
+    const count = hunks?.reduce((sum, h) => ({ added: sum.added + h.newLines, removed: sum.removed + h.oldLines }), { added: 0, removed: 0 });
+    next.set(key, { base, current, count });
+    counts[relative] = count;
+  }
+  countsCache.clear();
+  for (const [key, value] of next) countsCache.set(key, value);
+  return counts;
+}
+
 async function projectActivity(project) {
   const events = store.state.events.filter(event => event.projectId === project.id).map(event => ({ ...event }));
   const summaries = store.state.summaries.filter(summary => summary.projectId === project.id);
@@ -195,6 +227,11 @@ async function projectActivity(project) {
   const visibleEvents = events.filter(event => !event.path || !excludedQueries.has(queryPath(event)));
   const visibleIds = new Set(visibleEvents.map(event => event.id));
   const eventsById = new Map(visibleEvents.map(event => [event.id, event]));
+  for (const event of visibleEvents) {
+    if (event.kind !== 'review' || !event.eventIds?.length) continue;
+    const paths = new Set(event.eventIds.map(id => eventsById.get(id)?.path));
+    if (paths.size === 1 && !paths.has(undefined)) event.path = [...paths][0];
+  }
   const visibleSummaries = summaries.map(summary => {
     const eventIds = summary.eventIds?.filter(id => visibleIds.has(id)) || [];
     const includedEvents = eventIds.map(id => eventsById.get(id)).filter(Boolean);
@@ -255,7 +292,19 @@ async function checkedAnchor(project, data) {
 
 async function api(req, res, url) {
   const route = url.pathname;
-  if (route === '/api/projects' && req.method === 'GET') return json(res, 200, { projects: await projects() });
+  if (route === '/api/projects' && req.method === 'GET') return json(res, 200, { projects: await projects(), platform: process.platform });
+  if (route === '/api/reveal' && req.method === 'POST') {
+    if (req.headers.origin !== 'http://' + req.headers.host || req.headers['x-commonroom'] !== 'reveal') fail(403, 'Use Commonroom to reveal files');
+    const data = await body(req);
+    const { full } = await projectPath(await projectFor(data.project), data.path);
+    const [command, args] = process.platform === 'darwin' ? ['/usr/bin/open', ['-R', full]]
+      : process.platform === 'win32' ? ['explorer.exe', ['/select,', full]] : ['xdg-open', [path.dirname(full)]];
+    try { await execFileAsync(command, args, { timeout: 5000 }); }
+    catch (error) {
+      if (process.platform !== 'win32' || error.code !== 1) fail(500, 'Could not reveal this path in the local file manager');
+    }
+    return json(res, 200, { ok: true });
+  }
   const projectId = url.searchParams.get('project') || (req.method === 'GET' ? '' : undefined);
   if ((route === '/api/media/info' || route === '/api/media') && req.method === 'GET') {
     const project = await projectFor(projectId);
@@ -378,7 +427,7 @@ async function api(req, res, url) {
     const activity = await projectActivity(await projectFor(projectId));
     const checkpoint = activity.checkpoint;
     const pending = pendingReviewEvents(activity.events, checkpoint?.id, activity.reviewedIds);
-    return json(res, 200, { checkpoint, pendingCount: pending.length, pending });
+    return json(res, 200, { checkpoint, pendingCount: pending.length, pending, counts: pendingCounts(projectId, pending) });
   }
   if (route === '/api/review/diff' && req.method === 'GET') {
     const project = await projectFor(projectId);
@@ -395,6 +444,21 @@ async function api(req, res, url) {
     const hunks = pending.length && typeof base === 'string' ? lineDiff(base, content) : [];
     return json(res, 200, { path: relative, currentHash, available: pending.length === 0 || hunks !== null && typeof base === 'string', actors, includesUiEdits, hunks: hunks || [] });
   }
+  if (route === '/api/review/undo' && req.method === 'POST') {
+    const { project, id } = await body(req);
+    await projectFor(project);
+    await store.updateAtomic(state => {
+      const prior = lastReviews.get(project);
+      const index = state.events.findLastIndex(event => event.projectId === project);
+      if (!prior || prior.id !== id || state.events[index]?.id !== id) fail(409, 'Activity changed. The last review can no longer be undone.');
+      state.events.splice(index, 1);
+      state.checkpoints[project] = prior.checkpoint;
+      state.reviewedEvents[project] = prior.reviewed;
+      state.reviewBases[project] = prior.bases;
+    });
+    lastReviews.delete(project);
+    return json(res, 200, { ok: true });
+  }
   if (route === '/api/review' && req.method === 'POST') {
     const { project: projectId, versions } = await body(req);
     const project = await projectFor(projectId);
@@ -402,6 +466,7 @@ async function api(req, res, url) {
         !Object.keys(versions).length || Object.values(versions).some(hash => typeof hash !== 'string')) {
       fail(400, 'Refresh Commonroom to review the current changes.');
     }
+    let prior;
     const checkpoint = await store.updateAtomic(async state => {
       // Serialize visibility filtering and checkpoint creation with edits, including merges into existing events.
       const activity = await projectActivity(project);
@@ -412,11 +477,13 @@ async function api(req, res, url) {
       }
       const review = { id: randomUUID(), projectId, kind: 'review', actor: 'Cedrick', createdAt: new Date().toISOString() };
       state.events.push(review);
+      prior = reviewSnapshot(state, projectId, review.id);
       state.checkpoints[projectId] = review;
       (state.reviewBases ||= {})[projectId] = {};
       (state.reviewedEvents ||= {})[projectId] = [];
       return review;
     });
+    lastReviews.set(projectId, prior);
     return json(res, 201, { checkpoint });
   }
   if (route === '/api/review/items' && req.method === 'POST') {
@@ -424,6 +491,7 @@ async function api(req, res, url) {
     if (!Array.isArray(data.eventIds) || !data.eventIds.length || data.eventIds.length > 10_000 || data.eventIds.some(id => typeof id !== 'string') || new Set(data.eventIds).size !== data.eventIds.length) fail(400, 'Valid event IDs required');
     if (!data.versions || typeof data.versions !== 'object' || Array.isArray(data.versions) || data.eventIds.some(id => typeof data.versions[id] !== 'string')) fail(400, 'Event versions required');
     const activity = await projectActivity(project);
+    let prior;
     const visibleIds = new Set(activity.events.map(event => event.id));
     const result = await store.updateAtomic(state => {
       const projectEvents = state.events.filter(event => event.projectId === data.project);
@@ -437,6 +505,7 @@ async function api(req, res, url) {
       for (const relative of paths) {
         if (pending.some(event => event.path === relative && !selectedIds.has(event.id))) fail(409, 'Review the remaining changes in this file together');
       }
+      prior = reviewSnapshot(state, data.project, randomUUID());
       const reviewed = (state.reviewedEvents ||= {})[data.project] ||= [];
       reviewed.push(...data.eventIds);
       for (const relative of paths) {
@@ -444,10 +513,11 @@ async function api(req, res, url) {
         if (snapshot?.content !== undefined) ((state.reviewBases ||= {})[data.project] ||= {})[relative] = snapshot.content;
         else delete state.reviewBases?.[data.project]?.[relative];
       }
-      const review = { id: randomUUID(), projectId: data.project, kind: 'review', actor: 'Cedrick', eventIds: data.eventIds, createdAt: new Date().toISOString() };
+      const review = { id: prior.id, projectId: data.project, kind: 'review', actor: 'Cedrick', eventIds: data.eventIds, createdAt: new Date().toISOString() };
       state.events.push(review);
       return review;
     });
+    lastReviews.set(data.project, prior);
     return json(res, 201, { review: result });
   }
   if (route === '/api/threads' && req.method === 'GET') {
@@ -492,7 +562,7 @@ async function api(req, res, url) {
         const thread = { id: randomUUID(), projectId: project.id, path: data.path, anchor, status: 'open', createdAt, messages: [message] };
         state.threads.push(thread);
         state.events.push({ id: randomUUID(), kind: 'thread', projectId: project.id, path: data.path, actor,
-          ...(session ? { sessionId: session.id } : {}), threadId: thread.id, createdAt });
+          ...(session ? { sessionId: session.id } : {}), threadId: thread.id, startLine: thread.anchor.uncertain ? undefined : thread.anchor.line, createdAt });
         return thread;
       });
       return json(res, 201, { thread });
@@ -533,7 +603,7 @@ async function api(req, res, url) {
         if ((data.author === 'agent' || data.sessionId) && !session) fail(403, 'Active agent session required');
         if (thread.status === 'resolved') fail(409, 'Reopen this thread before replying');
         thread.messages.push({ id: randomUUID(), ...(session && data.requestReply === true ? { requestReply: true } : {}), source: session ? 'agent' : 'ui', author: session?.agent || 'Cedrick', text: data.text.trim(), chatId: session?.chatId || null, createdAt: new Date().toISOString() });
-        state.events.push({ id: randomUUID(), kind: 'reply', projectId: thread.projectId, path: thread.path, actor: session?.agent || 'Cedrick', threadId: thread.id, createdAt: new Date().toISOString() });
+        state.events.push({ id: randomUUID(), kind: 'reply', projectId: thread.projectId, path: thread.path, actor: session?.agent || 'Cedrick', threadId: thread.id, startLine: thread.anchor.uncertain ? undefined : thread.anchor.line, createdAt: new Date().toISOString() });
       }
       return thread;
     });
