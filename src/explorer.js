@@ -57,6 +57,7 @@ export function installBreadcrumbs(nav, reveal) {
   });
   nav.addEventListener('keydown', event => {
     if (event.key === 'Escape' && more.open) {
+      event.preventDefault();
       more.open = false;
       toggle.focus();
     }
