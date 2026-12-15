@@ -41,6 +41,10 @@ test('file review and merged edits invalidate stale bulk reviews without losing 
     assert.ok(ready, 'server started');
     const snapshot = pending => ({ versions: Object.fromEntries(pending.map(e => [e.id, e.afterHash])) });
     const initial = snapshot((await get('/api/review')).pending);
+    assert.deepEqual((await get('/api/review')).counts['a.ts'], { added: 1, removed: 1 });
+    assert.equal((await post('/api/reveal', { path: 'a.ts' })).status, 403);
+    const invalid = await fetch(base + '/api/reveal', { method: 'POST', headers: { Origin: base, 'X-Commonroom': 'reveal', 'Content-Type': 'application/json' }, body: JSON.stringify({ project: 'review-items', path: '../projects.json' }) });
+    assert.equal(invalid.status, 400);
     const activity = await get('/api/events');
     assert.ok(!activity.events.some(item => item.id === 'a1'));
     assert.deepEqual(activity.summaries[0].events.map(item => item.id), ['a1', 'b1']);
@@ -50,11 +54,14 @@ test('file review and merged edits invalidate stale bulk reviews without losing 
     assert.equal((await post('/api/review/items', { eventIds: ['a1', 'a2'], versions: { a1: digest('a1\n'), a2: digest('a2\n') } })).status, 201);
     assert.deepEqual((await get('/api/review')).pending.map(item => item.id), ['b1']);
     assert.equal((await post('/api/review', initial)).status, 409);
+    const latest = (await get('/api/events')).events[0];
+    assert.equal(latest.path, 'a.ts');
     const beforeNewFileEdit = snapshot((await get('/api/review')).pending);
     assert.deepEqual((await (await fetch(`${base}/api/review/diff?project=review-items&path=a.ts`)).json()).hunks, []);
     assert.equal((await post('/api/review/items', { eventIds: ['a1'], versions: { a1: digest('a1\n') } })).status, 409);
     await fs.writeFile(path.join(project, 'a.ts'), 'a3\n');
     await get('/api/tree');
+    assert.equal((await post('/api/review/undo', { id: latest.id })).status, 409);
     const pending = (await get('/api/review')).pending;
     assert.deepEqual(pending.map(item => item.path), ['b.ts', 'a.ts']);
     assert.equal((await post('/api/review', beforeNewFileEdit)).status, 409);
@@ -73,6 +80,9 @@ test('file review and merged edits invalidate stale bulk reviews without losing 
     assert.equal((await get('/api/review')).checkpoint.id, retry.data.checkpoint.id);
     assert.ok((await get('/api/events')).events.some(e => e.id === merged[1].id));
     assert.equal((await get('/api/review')).pendingCount, 0);
+    assert.equal((await post('/api/review/undo', { id: retry.data.checkpoint.id })).status, 200);
+    assert.deepEqual((await get('/api/review')).pending, merged);
+    assert.equal((await post('/api/review', snapshot(merged))).status, 201);
     await fs.writeFile(path.join(project, 'a.ts'), 'a5\n');
     await fs.writeFile(path.join(project, 'b.ts'), 'b3\n');
     await get('/api/tree');
@@ -80,6 +90,10 @@ test('file review and merged edits invalidate stale bulk reviews without losing 
     assert.equal(next.length, 2);
     assert.equal((await post('/api/review/items', { eventIds: next.map(e => e.id), ...snapshot(next) })).status, 201);
     assert.equal((await get('/api/review')).pendingCount, 0);
+    const id = (await get('/api/events')).events[0].id;
+    assert.equal((await post('/api/review/undo', { id })).status, 200);
+    assert.deepEqual((await get('/api/review')).pending, next);
+    assert.equal((await post('/api/review/undo', { id })).status, 409);
   } finally {
     child.kill();
     await fs.rm(temp, { recursive: true, force: true });
