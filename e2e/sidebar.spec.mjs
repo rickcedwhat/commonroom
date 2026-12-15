@@ -219,15 +219,35 @@ test('a delayed Activity response cannot repopulate another project', async ({ p
   }, { times: 1 });
   const delayed = page.waitForResponse(routePattern);
   await page.waitForRequest(routePattern);
+  let stopWatching;
   try {
     await page.locator('#project-select').selectOption('second');
     await expect(page.locator('.monaco-editor .view-line').first()).toContainText('second');
     await expect(page.locator('.event-row')).toHaveCount(0);
+    // The second project has no events. Catch even rows removed by the next poll.
+    stopWatching = await page.evaluateHandle(() => {
+      const inserted = [];
+      const observer = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (!(node instanceof Element)) continue;
+            if (node.matches('.event-row')) inserted.push(node.dataset.eventId);
+            for (const row of node.querySelectorAll('.event-row')) inserted.push(row.dataset.eventId);
+          }
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      return () => {
+        observer.disconnect();
+        return inserted;
+      };
+    });
   } finally {
     release();
   }
   await (await delayed).finished();
-  await page.waitForResponse('**/api/events?project=second');
+  await (await page.waitForResponse('**/api/events?project=second')).finished();
+  expect(await stopWatching.evaluate(stop => stop())).toEqual([]);
   await expect(page.locator('.event-row')).toHaveCount(0);
   await page.locator('#project-select').selectOption('fixture');
   await expect(page.locator('.event-row')).toHaveCount(3);
