@@ -13,6 +13,7 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 
 ## Editing and comments
 
+- Use **Collapse All** beside the Explorer file count to fold every directory in this project. Select a directory in Activity or a folder in the path above the editor to expand its parents and highlight the folder. The **…** menu holds folders that do not fit. In narrow windows, Escape closes the Explorer overlay.
 - Right-click a tab or press Shift+F10 on it to pin, unpin or close tabs. Pins persist per project and scroll independently on the left. Tabs with matching filenames show the shortest distinguishing parent path. Middle-click closes one tab, including a pin. Close All, Close Others and Close to the Right skip pinned, loading, saving, unsaved and conflicted files.
 
 - Changes made in the editor save to the selected local file after 650 ms of inactivity. A revision check prevents overwriting a file that changed on disk. On conflict, choose **Compare and resolve**. Commonroom merges independent changes, offers **Use mine** or **Use disk** where edits overlap, then opens an editable Monaco comparison. Only **Save result** writes the merge. A second disk change requires another review. Cancel keeps the original buffer. Large ambiguous edits may require choosing a whole-file starting point.

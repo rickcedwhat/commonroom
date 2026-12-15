@@ -1,3 +1,4 @@
+import { folderChain, installBreadcrumbs } from './explorer.js';
 import { installTabMenu, revealActiveTab, tabParents } from './tabs.js';
 import { draftStore } from './drafts.js';
 import { recoveryDialog } from './recovery.js';
@@ -60,10 +61,11 @@ $('#app').innerHTML = `
       <button id="questions-shortcut" class="top-action" type="button"><span id="question-count" title="Project questions">Questions</span></button>
     </header>
     <div class="work-area">
-      <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span class="explorer-head-actions"><span id="file-count"></span><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
+      <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span class="explorer-head-actions"><span id="file-count"></span><button id="collapse-folders" disabled type="button" aria-label="Collapse All" title="Collapse All"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><path d="M2 11V2h9"/><rect x="5" y="5" width="9" height="9" rx="1"/><path d="M7 9.5h5"/></svg></button><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
       <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
       <main class="main-area">
         <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"><div class="tab-region pinned-tabs" role="presentation"></div><div class="tab-region regular-tabs" role="presentation"></div></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
+        <nav id="breadcrumbs" aria-label="Active file path" hidden></nav>
         <div id="notice" class="notice hidden" role="status"></div>
         <div id="editor" class="editor" aria-label="Code editor"></div>
         <div id="media-preview" class="media-preview hidden" aria-label="Media preview"><div class="media-toolbar"><span id="media-details"></span><span class="media-toolbar-spacer"></span><button id="media-fit" type="button">Fit</button><button id="media-actual" type="button">100%</button><button id="media-zoom-out" type="button" aria-label="Zoom out">−</button><span id="media-zoom-label"></span><button id="media-zoom-in" type="button" aria-label="Zoom in">+</button></div><div id="media-viewport" class="media-viewport" tabindex="0"><div class="media-canvas"><img id="media-image" class="hidden" alt=""><div id="media-message" class="media-message" role="status"></div></div></div></div>
@@ -277,7 +279,9 @@ $('#compare').onclick = async () => {
   finally { $('#compare').disabled = false; }
 };
 
+const renderBreadcrumbs = installBreadcrumbs($('#breadcrumbs'), revealFolder);
 function renderTabs() {
+  renderBreadcrumbs(state.file);
   $('#compare').hidden = !activeTab()?.conflict;
   const strip = $('#file-tabs');
   const parents = tabParents(state.tabs);
@@ -300,11 +304,40 @@ function readFolderStates() {
   catch { return new Map(); }
 }
 let folderStates = readFolderStates();
-function rememberFolder(path, open) {
-  folderStates = readFolderStates();
-  folderStates.set(path, open);
-  storageSet(folderStorageKey(), JSON.stringify(Object.fromEntries(folderStates)));
+function setFolders(paths, open) {
+  const next = readFolderStates();
+  for (const path of paths) next.set(path, open);
+  folderStates = next;
+  storageSet(folderStorageKey(), JSON.stringify(Object.fromEntries(next)));
 }
+function missingLocation(message) {
+  if (window.matchMedia('(max-width: 900px)').matches) {
+    $('.explorer').classList.remove('mobile-open');
+    if (state.panelOpen) hidePanel();
+  }
+  notice(message);
+}
+function revealFolder(path) {
+  const tree = $('#file-tree');
+  const folders = new Map([...tree.querySelectorAll('[data-folder]')].map(el => [el.dataset.folder, el]));
+  const chain = folderChain(path);
+  if (!chain.every(parent => folders.has(parent))) {
+    missingLocation(path + ' is no longer in Explorer.');
+    return;
+  }
+  if (window.matchMedia('(max-width: 900px)').matches) $('.explorer').classList.add('mobile-open');
+  setFolders(chain, true);
+  for (const parent of chain) folders.get(parent).open = true;
+  const row = folders.get(path).querySelector('summary');
+  row.focus({ preventScroll: true });
+  row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+$('#collapse-folders').onclick = () => {
+  const folders = [...document.querySelectorAll('#file-tree [data-folder]')];
+  setFolders(folders.map(folder => folder.dataset.folder), false);
+  for (const folder of folders) folder.open = false;
+  $('#file-tree').scrollTop = 0;
+};
 window.addEventListener('storage', event => {
   if (event.key !== folderStorageKey()) return;
   folderStates = readFolderStates();
@@ -332,12 +365,13 @@ function renderTree() {
       if (!folder.isConnected || projectId !== state.project) return;
       if (firstToggle && folder.open === initiallyOpen) { firstToggle = false; return; }
       firstToggle = false;
-      rememberFolder(folder.dataset.folder, folder.open);
+      if (folderStates.get(folder.dataset.folder) !== folder.open) setFolders([folder.dataset.folder], folder.open);
     });
   }
   tree.scrollTop = scrollTop;
   if (focusedFile) [...tree.querySelectorAll('[data-file]')].find(el => el.dataset.file === focusedFile)?.focus({ preventScroll: true });
   else if (focusedFolder) [...tree.querySelectorAll('[data-folder]')].find(el => el.dataset.folder === focusedFolder)?.querySelector('summary')?.focus({ preventScroll: true });
+  $('#collapse-folders').disabled = !tree.querySelector('[data-folder]');
   $('#file-count').textContent = countFiles(state.tree);
   $('#branch').textContent = state.branch ? `⎇ ${state.branch}` : '';
 }
@@ -626,13 +660,8 @@ function highlightActivityRange(line, endLine = line) {
   editor.setPosition({ lineNumber: start, column: 1 });
 }
 async function openActivityLocation(path, line, endLine, directory, missing) {
-  if (missing) { notice(`${path} was deleted; its original location is no longer on disk.`); return; }
-  if (directory) {
-    const folder = [...document.querySelectorAll('#file-tree details.folder')].find(el => el.dataset.folder === path);
-    if (!folder) { notice(`${path} is no longer in Explorer.`); return; }
-    folder.open = true; rememberFolder(path, true); folder.scrollIntoView({ block: 'nearest' });
-    return;
-  }
+  if (missing) return missingLocation(`${path} was deleted. Its original location is no longer on disk.`);
+  if (directory) return revealFolder(path);
   const projectId = state.project;
   const nextRequestId = state.openRequestId + 1;
   await openFile(path, line);
@@ -1107,6 +1136,9 @@ $('#project-select').onchange = async e => {
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; expandedActivity.clear(); folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
+  state.tree = [];
+  renderTree();
+  renderTabs();
   $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
   const activityList = $('#panel-content .activity-list'); if (activityList) activityList.scrollTop = 0;
   state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; storageSet('commonroom-project', state.project); await loadProject();
@@ -1174,7 +1206,7 @@ async function explorerMutation(action, path, newPath = '') {
       } });
     } else {
       const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-      if (parent) rememberFolder(parent, true);
+      if (parent) setFolders(folderChain(parent), true);
       await pollAfterMutation();
       if (projectId !== state.project) return;
       if (action === 'create-file') await openFile(path);
@@ -1214,7 +1246,15 @@ $('#file-tree').addEventListener('contextmenu', event => {
   event.preventDefault(); showExplorerMenu(event.clientX, event.clientY, file?.dataset.file || folder?.dataset.folder || '', file ? 'file' : folder ? 'directory' : 'root');
 });
 document.addEventListener('click', event => { if (!event.target.closest('#explorer-menu, #explorer-add')) closeExplorerMenu(); });
-document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeExplorerMenu(); if (explorerAction) $('#explorer-cancel').click(); } });
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.defaultPrevented) return;
+  if (!$('#explorer-menu').classList.contains('hidden')) closeExplorerMenu();
+  else if (explorerAction) $('#explorer-cancel').click();
+  else if ($('.explorer').classList.contains('mobile-open')) {
+    $('.explorer').classList.remove('mobile-open');
+    $('#files-toggle').focus();
+  }
+});
 $('#file-tree').addEventListener('click', e => {
   const folder = e.target.closest('summary')?.closest('details.folder');
   if (folder) return;
