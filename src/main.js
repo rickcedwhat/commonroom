@@ -1213,7 +1213,8 @@ async function explorerMutation(action, path, newPath = '') {
       const accepted = await confirmAction({
         title: preview.directory ? 'Move folder to Trash?' : 'Move file to Trash?', path,
         detail: (preview.directory ? 'The folder and all its contents' : 'The file') +
-          ' will move to Commonroom Trash. You can undo this action.',
+          ' will move to Commonroom Trash. You can undo this action.' +
+          (preview.restricted ? ' Some contents are inaccessible and may change without detection. Cancel and restore read access to check everything first.' : ''),
         action: 'Move to Trash',
         returnTo: () => {
           const row = [...document.querySelectorAll('#file-tree [data-file], #file-tree [data-folder]')]

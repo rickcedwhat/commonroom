@@ -456,6 +456,23 @@ test('a concurrent reply invalidates the thread confirmation', async ({ page, wo
   await expect(page.locator('.messages')).toContainText('Just arrived');
 });
 
+test('Trash warns before moving a folder with unreadable contents', async ({ page, workspace }) => {
+  const folder = page.locator('[data-folder="restricted"] > summary');
+  await page.locator('#explorer-add').click();
+  await page.locator('[data-fs-action="create-directory"]').click();
+  await page.locator('#explorer-name').fill('restricted');
+  await page.locator('#explorer-name').press('Enter');
+  await folder.click({ button: 'right' });
+  await page.route('**/api/fs', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), restricted: 1 } });
+  }, { times: 1 });
+  await page.locator('[data-fs-action="delete"]').click();
+  await expect(page.locator('dialog.confirmation')).toContainText('restore read access');
+  await page.keyboard.press('Escape');
+  await expect(folder).toBeFocused();
+});
+
 test('Trash cancel, changed target and undo use the shared dialog', async ({ page, workspace }) => {
   const file = page.locator('#file-tree [data-file="demo.ts"]');
   const dialog = page.locator('dialog.confirmation');
