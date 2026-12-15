@@ -16,6 +16,9 @@ import JsonWorker from '../node_modules/monaco-editor/esm/vs/language/json/json.
 import CssWorker from '../node_modules/monaco-editor/esm/vs/language/css/css.worker.js?worker';
 import HtmlWorker from '../node_modules/monaco-editor/esm/vs/language/html/html.worker.js?worker';
 import './style.css';
+import './explorer.css';
+import { mountFileTree } from './file-tree';
+import { mountProjectLinks } from './project-links';
 
 self.MonacoEnvironment = { getWorker(_, label) {
   if (label === 'typescript' || label === 'javascript') return new TsWorker();
@@ -67,7 +70,7 @@ $('#app').innerHTML = `
       <button id="questions-shortcut" class="top-action" type="button"><span id="question-count" title="Project questions">Questions</span></button>
     </header>
     <div class="work-area">
-      <aside class="explorer"><div class="explorer-head"><span>EXPLORER</span><span class="explorer-head-actions"><span id="file-count"></span><button id="collapse-folders" disabled type="button" aria-label="Collapse All" title="Collapse All"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><path d="M2 11V2h9"/><rect x="5" y="5" width="9" height="9" rx="1"/><path d="M7 9.5h5"/></svg></button><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
+      <aside class="explorer"><div class="explorer-head"><span>Explorer</span><span class="explorer-head-actions"><button id="collapse-folders" disabled type="button" aria-label="Collapse All" title="Collapse All"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><path d="M2 11V2h9"/><rect x="5" y="5" width="9" height="9" rx="1"/><path d="M7 9.5h5"/></svg></button><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div class="tree-heading"><span id="tree-project"></span><span id="file-count"></span></div><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="project-links"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
       <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
       <main class="main-area">
         <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"><div class="tab-region pinned-tabs" role="presentation"></div><div class="tab-region regular-tabs" role="presentation"></div></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
@@ -332,6 +335,7 @@ function missingLocation(message) {
   notice(message);
 }
 function revealFolder(path) {
+  $('#back-to-files')?.click();
   const tree = $('#file-tree');
   const folders = new Map([...tree.querySelectorAll('[data-folder]')].map(el => [el.dataset.folder, el]));
   const chain = folderChain(path);
@@ -341,7 +345,7 @@ function revealFolder(path) {
   }
   if (window.matchMedia('(max-width: 900px)').matches) $('.explorer').classList.add('mobile-open');
   setFolders(chain, true);
-  for (const parent of chain) folders.get(parent).open = true;
+  renderTree();
   const row = folders.get(path).querySelector('summary');
   row.focus({ preventScroll: true });
   row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -349,7 +353,7 @@ function revealFolder(path) {
 $('#collapse-folders').onclick = () => {
   const folders = [...document.querySelectorAll('#file-tree [data-folder]')];
   setFolders(folders.map(folder => folder.dataset.folder), false);
-  for (const folder of folders) folder.open = false;
+  renderTree();
   $('#file-tree').scrollTop = 0;
 };
 window.addEventListener('storage', event => {
@@ -357,36 +361,21 @@ window.addEventListener('storage', event => {
   folderStates = readFolderStates();
   renderTree();
 });
-function pendingEvents() {
-  return state.pending;
-}
+const drawFiles = mountFileTree($('#file-tree'));
+const drawLinks = mountProjectLinks($('#project-links'), message => notice(message, 'error'));
 function renderTree() {
-  const tree = $('#file-tree');
-  const scrollTop = tree.scrollTop;
-  const focusedFile = tree.contains(document.activeElement) ? document.activeElement.closest('[data-file]')?.dataset.file : null;
-  const focusedFolder = tree.contains(document.activeElement) ? document.activeElement.closest('[data-folder]')?.dataset.folder : null;
-  const changed = new Set(pendingEvents().map(e => e.path));
-  function node(item, depth) {
-    if (item.type === 'directory') return `<details class="folder" data-folder="${escapeHtml(item.path)}" ${folderStates.has(item.path) ? folderStates.get(item.path) ? 'open' : '' : depth < 2 ? 'open' : ''}><summary style="--depth:${depth}"><span class="folder-icon">▾</span>${escapeHtml(item.name)}</summary>${(item.children || []).map(child => node(child, depth + 1)).join('')}</details>`;
-    return `<button class="tree-file ${item.path === state.file ? 'active' : ''}" data-file="${escapeHtml(item.path)}" style="--depth:${depth}" title="${escapeHtml(item.path)}"><span class="tree-file-name">${escapeHtml(item.name)}</span>${changed.has(item.path) ? '<span class="change-dot" aria-label="Changed since review"></span>' : ''}</button>`;
-  }
-  tree.innerHTML = state.tree.map(item => node(item, 0)).join('');
-  const projectId = state.project;
-  for (const folder of tree.querySelectorAll('details.folder')) {
-    const initiallyOpen = folder.open;
-    let firstToggle = true;
-    folder.addEventListener('toggle', () => {
-      if (!folder.isConnected || projectId !== state.project) return;
-      if (firstToggle && folder.open === initiallyOpen) { firstToggle = false; return; }
-      firstToggle = false;
-      if (folderStates.get(folder.dataset.folder) !== folder.open) setFolders([folder.dataset.folder], folder.open);
-    });
-  }
-  tree.scrollTop = scrollTop;
-  if (focusedFile) [...tree.querySelectorAll('[data-file]')].find(el => el.dataset.file === focusedFile)?.focus({ preventScroll: true });
-  else if (focusedFolder) [...tree.querySelectorAll('[data-folder]')].find(el => el.dataset.folder === focusedFolder)?.querySelector('summary')?.focus({ preventScroll: true });
-  $('#collapse-folders').disabled = !tree.querySelector('[data-folder]');
-  $('#file-count').textContent = countFiles(state.tree);
+  drawFiles({
+    entries: state.tree, current: state.file, folders: folderStates,
+    pending: new Set(state.pending.map(event => event.path).filter(Boolean)),
+    toggle(path, open) { setFolders([path], open); renderTree(); },
+  });
+  drawLinks(state.project);
+  $('#collapse-folders').disabled = !$('#file-tree [data-folder]');
+  const projectName = state.projects.find(p => p.id === state.project)?.name || state.project;
+  $('#tree-project').textContent = projectName;
+  $('#tree-project').title = projectName;
+  const count = countFiles(state.tree);
+  $('#file-count').textContent = count + (count === 1 ? ' file' : ' files');
   $('#branch').textContent = state.branch ? `⎇ ${state.branch}` : '';
 }
 function unreadReplies(thread) {
@@ -1295,6 +1284,21 @@ $('#explorer-form').addEventListener('submit', async event => {
   const destination = parent ? `${parent}/${name}` : name;
   explorerAction = null; $('#explorer-form').classList.add('hidden');
   await explorerMutation(action, action === 'rename' ? path : destination, destination);
+});
+$('#explorer-menu').addEventListener('keydown', event => {
+  const buttons = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
+  const index = buttons.indexOf(event.target);
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    const { path, type } = event.currentTarget.dataset;
+    closeExplorerMenu();
+    const row = [...document.querySelectorAll('#file-tree [data-file], #file-tree [data-folder]')]
+      .find(el => el.dataset.file === path || el.dataset.folder === path);
+    (type === 'directory' ? row?.querySelector('summary') : row || $('#explorer-add'))?.focus();
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+  }
 });
 $('#file-tree').addEventListener('contextmenu', event => {
   const file = event.target.closest('[data-file]'), folder = event.target.closest('[data-folder]');
