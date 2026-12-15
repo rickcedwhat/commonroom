@@ -1,0 +1,92 @@
+interface Entry {
+  id: string;
+  createdAt: string;
+}
+
+interface ProjectEvent extends Entry {
+  projectId: string;
+  actor: string;
+}
+
+export interface Edit extends ProjectEvent {
+  kind: 'edit';
+  path: string;
+  source: 'ui' | 'agent' | 'external';
+  changeType?: 'edit' | 'create' | 'delete' | 'directory' | 'rename' | 'restore';
+  entryType?: 'directory' | 'file';
+  sessionId?: string | null;
+  beforeHash: string | null;
+  afterHash: string | null;
+  startLine?: number;
+  endLine?: number;
+  count?: number;
+  updatedAt?: string;
+  observedAs?: string;
+}
+
+interface Review extends ProjectEvent {
+  kind: 'review';
+  eventIds?: string[];
+  path?: string;
+}
+
+export type ActivityEvent = Edit | Review
+  | (ProjectEvent & { kind: 'thread' | 'reply'; threadId: string; path: string; startLine?: number })
+  | (ProjectEvent & { kind: 'context' });
+
+export interface Summary extends ProjectEvent {
+  title: string;
+  description: string;
+  eventIds: string[];
+  paths: string[];
+  events: Edit[];
+}
+
+interface AuthoredText extends Entry {
+  author: string;
+  text: string;
+  chatId?: string | null;
+}
+
+export interface Thread {
+  id: string;
+  projectId: string;
+  path: string;
+  createdAt: string;
+  status: 'open' | 'resolved';
+  resolvedAt?: string;
+  anchor: {
+    kind: 'line' | 'range' | 'symbol';
+    line: number;
+    endLine?: number;
+    symbol?: string | null;
+    revision?: string;
+    snippet?: string;
+    uncertain?: boolean;
+  };
+  messages: (AuthoredText & { source?: 'ui' | 'agent'; requestReply?: boolean })[];
+}
+
+export interface SidebarResponses {
+  threads: { threads: Thread[] };
+  events: { events: ActivityEvent[]; summaries: Summary[] };
+  review: {
+    checkpoint: Review | null;
+    pending: Edit[];
+    pendingCount: number;
+    counts: Record<string, { added: number; removed: number }>;
+  };
+  context: { notes: (AuthoredText & { title: string })[] };
+}
+
+// Keep the existing transport and error handling. Only the workspace owns polling.
+export async function readSidebar(project: string, request: (url: string) => Promise<unknown>): Promise<SidebarResponses> {
+  const query = '?project=' + encodeURIComponent(project);
+  function get<K extends keyof SidebarResponses>(route: K) {
+    return request('/api/' + route + query) as Promise<SidebarResponses[K]>;
+  }
+  const [threads, events, review, context] = await Promise.all([
+    get('threads'), get('events'), get('review'), get('context'),
+  ]);
+  return { threads, events, review, context };
+}

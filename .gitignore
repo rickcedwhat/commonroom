@@ -4,3 +4,6 @@ dist/
 .commonroom-trash/
 AGENTS.md
 *.log
+
+test-results/
+playwright-report/

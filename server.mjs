@@ -698,4 +698,4 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': type }); res.end(bytes);
   } catch (error) { json(res, error.status || 500, { error: error.message }); }
 });
-server.listen(port, host, () => console.log(`Commonroom: http://${host}:${port}`));
+server.listen(port, host, () => console.log(`Commonroom: http://${host}:${server.address().port}`));
