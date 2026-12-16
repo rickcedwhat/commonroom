@@ -1,3 +1,4 @@
+import { installDiagnostics } from './diagnostics';
 import { mountContext } from './context-panel.tsx';
 import { confirmAction } from './confirm.js';
 import { mountPanelTabs } from './panel-tabs.tsx';
@@ -101,6 +102,9 @@ const editor = monaco.editor.create($('#editor'), {
   renderWhitespace: 'selection', bracketPairColorization: { enabled: true },
   padding: { top: 14, bottom: 14 }, wordWrap: 'off',
 });
+installDiagnostics(editor, () => ({
+  project: state.project, path: state.file, checkout: state.projects.find(p => p.id === state.project)?.linkScope,
+}), api);
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => monaco.editor.setTheme(e.matches ? 'vs-dark' : 'vs'));
 
 const workArea = $('.work-area');
