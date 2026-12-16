@@ -1,3 +1,4 @@
+import { mountContext } from './context-panel.tsx';
 import { confirmAction } from './confirm.js';
 import { mountPanelTabs } from './panel-tabs.tsx';
 import { readSidebar } from './sidebar-api.ts';
@@ -34,7 +35,7 @@ const storageGet = key => { try { return localStorage.getItem(key); } catch (err
 const storageSet = (key, value) => { try { localStorage.setItem(key, value); } catch (error) { console.warn('Commonroom storage write failed', error); } };
 const state = {
   project: qs.get('project') || storageGet('commonroom-project'),
-  file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], sessions: [], contextNotes: [],
+  file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], sessions: [], contextNotes: [], historyRevision: null,
   panel: 'activity', panelOpen: true, threadFilter: 'open', threadsScope: 'all', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
   reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
@@ -50,7 +51,6 @@ const api = async (url, options = {}) => {
 };
 const projectQuery = () => `project=${encodeURIComponent(state.project)}`;
 const fileQuery = file => `${projectQuery()}&path=${encodeURIComponent(file)}`;
-const stamp = value => value ? new Date(value).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '';
 const fileLanguage = file => ({ ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json', py: 'python', md: 'markdown', css: 'css', html: 'html', mjs: 'javascript' })[file.split('.').pop()] || 'plaintext';
 const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif']);
 const unsupportedMediaExtensions = new Set(['bmp', 'tif', 'tiff', 'ico', 'heic', 'pdf', 'mp3', 'wav', 'ogg', 'mp4', 'mov', 'webm']);
@@ -549,41 +549,59 @@ async function changeThreadStatus(thread) {
   }
 }
 
-function restoreContext(panel) {
+let contextRoot = null;
+const contextDrafts = new Map();
+function renderContext() {
+  if (!contextRoot) return;
+  const { project, contextNotes: notes } = state;
   const key = draftKey('context');
-  for (const input of panel.querySelectorAll('#context-title,#context-text')) {
-    input.dataset.draftKey = key;
-    input.value = draftsByTarget.get(key)?.[input.id] ?? '';
-  }
-  $('#add-context').disabled = submitting.has(key);
-}
-
-async function postContext(button) {
-  const key = draftKey('context');
-  const fields = draftsByTarget.get(key);
-  const text = fields?.['context-text']?.trim();
-  const title = fields?.['context-title']?.trim();
-  const project = state.project;
-  if (submitting.has(key) || !text || !title) return;
-  submitting.add(key);
-  button.disabled = true;
-  try {
-    await api('/api/context', { method: 'POST', body: JSON.stringify({ project, title, text }) });
-    if (draftsByTarget.clear(key, fields)) {
-      for (const el of document.querySelectorAll('[data-draft-key]')) if (el.dataset.draftKey === key) el.value = '';
-    }
-    if (project === state.project) await refreshSide();
-  } catch (error) { if (project === state.project) notice(error.message, 'error'); }
-  finally {
-    submitting.delete(key);
-    if (project === state.project && $('#add-context')) $('#add-context').disabled = false;
-  }
+  if (!contextDrafts.has(project)) contextDrafts.set(project, { create: { title: '', text: '' } });
+  const drafts = contextDrafts.get(project);
+  const redraw = () => { if (state.project === project) renderContext(); };
+  contextRoot.render({
+    project, notes, historyRevision: state.historyRevision, draft: drafts.edit || drafts.create, busy: submitting.has(key),
+    loadHistory: () => api('/api/context?history=1&project=' + encodeURIComponent(project)),
+    change(next) {
+      if (next.target) drafts.edit = next;
+      else if (drafts.edit) delete drafts.edit;
+      else drafts.create = next;
+      redraw();
+    },
+    async submit(draft) {
+      const field = draft.target ? 'edit' : 'create';
+      if (submitting.has(key) || drafts[field] !== draft || project !== state.project) return;
+      submitting.add(key);
+      redraw();
+      const path = draft.target ? '/' + encodeURIComponent(draft.target.id) + '/' + draft.action : '';
+      try {
+        await api('/api/context' + path, { method: 'POST', body: JSON.stringify({
+          project, title: draft.title, text: draft.text, revision: draft.target?.revision,
+        }) });
+        if (drafts[field] === draft) {
+          if (draft.target) delete drafts.edit;
+          else drafts.create = { title: '', text: '' };
+        }
+      } catch (error) {
+        if (project === state.project) notice(error.message, 'error');
+      } finally {
+        if (project === state.project) await refreshSide().catch(() => {
+          if (project === state.project) notice('Context refresh failed.', 'error');
+        });
+        submitting.delete(key);
+        redraw();
+      }
+    },
+  });
 }
 
 function renderPanel() {
   renderPanelTabs(state.panel);
   const panel = $('#panel-content');
   panel.setAttribute('aria-labelledby', 'panel-tab-' + state.panel);
+  if (state.panel !== 'context' && contextRoot) {
+    contextRoot.unmount();
+    contextRoot = null;
+  }
   if (state.panel !== 'threads' && threadsRoot) {
     threadsRoot.unmount();
     threadsRoot = null;
@@ -613,13 +631,14 @@ function renderPanel() {
     renderThreads();
     return;
   }
-  const scrollTop = panel.scrollTop;
-  const focused = document.activeElement === $('#add-context');
-  panel.innerHTML = `<div class="panel-section-head"><div><h2>Shared context</h2><p>Project notes visible to you and agents</p></div></div>${state.contextNotes.slice().reverse().map(note => `<div class="context-card"><span class="context-label">${escapeHtml(note.author)} · ${stamp(note.createdAt)}</span><strong>${escapeHtml(note.title)}</strong><p>${escapeHtml(note.text)}</p></div>`).join('') || '<div class="empty-panel">No context notes yet. Add a decision, constraint, or project goal.</div>'}<div class="context-composer"><input id="context-title" maxlength="160" placeholder="Title, such as a decision or constraint" aria-label="Context note title"><textarea id="context-text" placeholder="What should you and the agents remember?" aria-label="Context note text"></textarea><button id="add-context" class="primary-button">Add context</button></div>`;
-  restoreContext(panel);
+  if (!contextRoot) {
+    const host = document.createElement('div');
+    host.className = 'context-root';
+    panel.replaceChildren(host);
+    contextRoot = mountContext(host);
+  }
+  renderContext();
   syncThreadPreview();
-  panel.scrollTop = scrollTop;
-  if (focused) $('#add-context').focus({ preventScroll: true });
 }
 function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); const list = $('#panel-content .activity-list'); if (list) list.scrollTop = 0; else $('#panel-content').scrollTop = 0; editor.layout(); }
 function hidePanel() { state.panelOpen = false; renderThreads(); syncThreadPreview(); $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
@@ -629,9 +648,6 @@ async function refreshSide(renderExplorer = true, treeChanged = false) {
   const projectId = state.project;
   const { threads, events, review, context } = await readSidebar(projectId, api);
   if (projectId !== state.project || request !== sideRequest) return;
-  const draftIds = ['context-title', 'context-text'];
-  const focusedId = draftIds.includes(document.activeElement?.id) ? document.activeElement.id : null;
-  const selection = focusedId ? { start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : null;
   const signature = JSON.stringify([projectId, threads, events, review, context]);
   if (!renderExplorer && !treeChanged && signature === state.sideSignature) {
     refreshReviewDiff();
@@ -648,9 +664,9 @@ async function refreshSide(renderExplorer = true, treeChanged = false) {
     notice('This thread is no longer available.');
   }
   state.threads = threads.threads; state.events = events.events; state.summaries = events.summaries || []; state.sessions = events.sessions || []; state.contextNotes = context.notes;
+  state.historyRevision = context.historyRevision;
   state.reviewedId = review.checkpoint?.id || ''; state.pending = review.pending || [];
   renderQuestionsCount(); renderPanel(); if (renderExplorer) renderTree(); renderDecorations(); refreshReviewDiff();
-  if (focusedId && document.getElementById(focusedId)) { const input = document.getElementById(focusedId); input.focus(); input.setSelectionRange(selection.start, selection.end); }
 }
 let decorations = [];
 let hoverLine = 0;
@@ -1046,11 +1062,6 @@ function openComposer(line = null, thread = null, text = '') {
   state.threadFilter = 'open';
   showPanel('threads');
 }
-$('#panel-content').addEventListener('input', e => {
-  const key = e.target.dataset.draftKey;
-  if (!key) return;
-  draftsByTarget.set(key, { ...draftsByTarget.get(key), [e.target.id]: e.target.value });
-});
 async function submitAnchor() {
   const draft = state.anchor;
   if (!draft || submitting.has(draft.key) || (!draft.thread && !draft.text.trim())) return;
@@ -1157,7 +1168,7 @@ $('#project-select').onchange = async e => {
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   state.tree = []; state.events = []; state.pending = []; state.summaries = []; state.sessions = []; state.counts = {};
-  state.contextNotes = []; state.sideSignature = null; state.activeThread = null;
+  state.contextNotes = []; state.historyRevision = null; state.sideSignature = null; state.activeThread = null;
   renderQuestionsCount(); renderPanel();
   renderTree();
   renderTabs();
@@ -1416,9 +1427,6 @@ function renderActivity() {
   });
 }
 
-$('#panel-content').addEventListener('click', e => {
-  if (e.target.id === 'add-context') void postContext(e.target);
-});
 
 async function loadProject() {
   void findDrafts();

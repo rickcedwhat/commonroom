@@ -32,7 +32,7 @@ interface Review extends ProjectEvent {
 
 export type ActivityEvent = Edit | Review
   | (ProjectEvent & { kind: 'thread' | 'reply'; threadId: string; path: string; startLine?: number; messageDeleted?: boolean })
-  | (ProjectEvent & { kind: 'context' });
+  | (ProjectEvent & { kind: 'context'; action?: 'create' | 'edit' | 'archive' | 'supersede' });
 
 export interface Summary extends ProjectEvent {
   title: string;
@@ -81,6 +81,19 @@ export interface AgentSession {
   files: { path: string; at: string }[];
 }
 
+export interface ContextNote extends AuthoredText {
+  title: string;
+  revision: string;
+  status: 'active' | 'archived' | 'superseded';
+  editedBy?: string;
+  editedAt?: string;
+  closedBy?: string;
+  closedAt?: string;
+  supersedes?: string;
+  replacedBy?: string;
+  history?: ContextNote[];
+}
+
 export interface SidebarResponses {
   threads: { threads: Thread[] };
   events: { events: ActivityEvent[]; summaries: Summary[]; sessions: AgentSession[] };
@@ -90,7 +103,7 @@ export interface SidebarResponses {
     pendingCount: number;
     counts: Record<string, { added: number; removed: number }>;
   };
-  context: { notes: (AuthoredText & { title: string })[] };
+  context: { notes: ContextNote[]; historyRevision: string };
 }
 
 // Keep the existing transport and error handling. Only the workspace owns polling.

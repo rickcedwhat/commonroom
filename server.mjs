@@ -1,3 +1,4 @@
+import { readContext, changeContext } from './lib/context.mjs';
 import { normalizeReportPath, projectSessions, reconcileSessions, reportFile } from './lib/sessions.mjs';
 import { activityComparison, choices, gitComparison } from './lib/comparisons.mjs';
 import { recordText } from './lib/history.mjs';
@@ -651,17 +652,15 @@ async function api(req, res, url) {
       .map(thread => ({ ...thread, revision: digest(JSON.stringify(thread)) })) });
   }
   if (route === '/api/context' && req.method === 'GET') {
-    await projectFor(projectId);
-    return json(res, 200, { notes: store.state.contexts[projectId] || [] });
+    const project = await projectFor(projectId);
+    return json(res, 200, readContext(store.state, project, url.searchParams.get('history') === '1'));
   }
-  if (route === '/api/context' && req.method === 'POST') {
-    const data = await body(req); await projectFor(data.project);
-    if (!data.title?.trim() || data.title.length > 160 || !data.text?.trim() || data.text.length > 5_000) fail(400, 'Title and note text required');
-    const session = data.sessionId && store.state.sessions.find(s => s.id === data.sessionId && s.projectId === data.project && !s.endedAt);
-    if (data.sessionId && !session) fail(403, 'Active agent session required');
-    const note = { id: randomUUID(), title: data.title.trim(), text: data.text.trim(), author: session?.agent || 'Cedrick', chatId: session?.chatId || null, createdAt: new Date().toISOString() };
-    await store.update(state => { (state.contexts[data.project] ||= []).push(note); state.events.push({ id: randomUUID(), kind: 'context', projectId: data.project, actor: note.author, createdAt: note.createdAt }); });
-    return json(res, 201, { note });
+  const contextAction = route.match(/^\/api\/context\/([^/]+)\/(edit|archive|supersede)$/);
+  if ((route === '/api/context' || contextAction) && req.method === 'POST') {
+    const data = await body(req);
+    const project = await projectFor(data.project);
+    const result = await store.updateAtomic(state => changeContext(state, project, data, contextAction?.[1], contextAction?.[2]));
+    return json(res, contextAction ? 200 : 201, result);
   }
   if (['/api/threads', '/api/agent/threads'].includes(route) && req.method === 'POST') {
     const data = await body(req);
@@ -836,8 +835,9 @@ async function api(req, res, url) {
     });
   }
   if (route === '/api/agent/context' && req.method === 'GET') {
-    const activity = await projectActivity(await projectFor(projectId));
-    return json(res, 200, { openThreads: store.state.threads.filter(t => t.projectId === projectId && t.status === 'open'), recentEvents: activity.events.slice(-30), contextNotes: store.state.contexts[projectId] || [], api: { createThread: 'POST /api/agent/threads', startSession: 'POST /api/agent/session', reportChange: 'POST /api/agent/change', reply: 'POST /api/threads/:id/reply', addContext: 'POST /api/context' } });
+    const project = await projectFor(projectId);
+    const activity = await projectActivity(project);
+    return json(res, 200, { openThreads: store.state.threads.filter(t => t.projectId === projectId && t.status === 'open'), recentEvents: activity.events.slice(-30), contextNotes: readContext(store.state, project).notes, api: { createThread: 'POST /api/agent/threads', startSession: 'POST /api/agent/session', reportChange: 'POST /api/agent/change', reply: 'POST /api/threads/:id/reply', addContext: 'POST /api/context' } });
   }
   if (route === '/api/agent/activity-summary' && req.method === 'POST') {
     const data = await body(req);

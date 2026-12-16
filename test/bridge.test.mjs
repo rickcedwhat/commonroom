@@ -131,6 +131,32 @@ test('MCP reads establish baselines and agent questions stay in their session pr
   assert.equal((await sessions())[0].files[0].path, 'renamed.ts');
   await call('report_change', { sessionId, path: 'renamed.ts' });
   assert.equal((await sessions())[0].intent, null);
+  const { note } = await call('add_context', { sessionId, project: 'one', title: 'Build', text: 'Original' });
+  const guidance = async () => (await context()).contextNotes;
+  assert.deepEqual(await guidance(), [note]);
+  async function change(target, action, data = {}, status = 200) {
+    const response = await fetch(origin + '/api/context/' + target.id + '/' + action, {
+      method: 'POST', body: JSON.stringify({ project: 'one', revision: target.revision, ...data }),
+    });
+    assert.equal(response.status, status);
+    return (await response.json()).note;
+  }
+  const edited = await change(note, 'edit', { title: 'Build', text: 'Updated' });
+  assert.deepEqual(await guidance(), [edited]);
+  assert.equal(edited.author, 'Helper');
+  assert.equal(edited.editedBy, 'Cedrick');
+  assert.equal(edited.history, undefined);
+  await change(note, 'archive', {}, 409);
+  await change(edited, 'archive', { project: 'two' }, 404);
+  const next = await change(edited, 'supersede', { title: 'Release', text: 'Current', sessionId });
+  assert.deepEqual(await guidance(), [next]);
+  assert.equal(next.supersedes, note.id);
+  await change(next, 'archive');
+  assert.deepEqual(await guidance(), []);
+  const { notes } = await (await fetch(origin + '/api/context?project=one&history=1')).json();
+  assert.equal(notes[0].history[0].text, 'Original');
+  assert.equal(notes[0].replacedBy, next.id);
+  assert.equal(notes[1].status, 'archived');
   await call('end_session', { sessionId });
   assert.deepEqual(await sessions(), []);
   await call('working_file', { sessionId, path: file }, true);
