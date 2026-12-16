@@ -35,7 +35,10 @@ export const join = (...parts) => parts.filter(Boolean).join(' · ');
  * @returns {[string, string]}
  */
 export function describe(event, thread, child = false) {
-  if (event.kind === 'context') return ['Project context added', event.actor];
+  if (event.kind === 'context') {
+    const verb = { create: 'added', edit: 'edited', archive: 'archived', supersede: 'superseded' }[event.action || 'create'];
+    return ['Project context ' + verb, event.actor];
+  }
   const path = event.path || '';
   const name = path.split('/').at(-1) || '';
   const parent = path.slice(0, -name.length).replace(/\/$/, '');

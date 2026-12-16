@@ -42,7 +42,15 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 - Pending agent and Unknown edits shade added lines green in the editor. A red bar at each deletion expands to show the removed text; the shading clears when the project is marked reviewed. Older activity recorded before Commonroom stored review baselines is labeled as unavailable.
 - Consecutive UI saves of the same file form one activity. If the latest activity is immediately undone back to its original content within 10 seconds, it disappears. A comment, review, or agent action between the edit and undo keeps both edits in the trail.
 
-### Agent sessions
+## Shared context
+
+**Context → Current** shows the guidance agents receive. Use **Edit** for a correction, **Replace** for a new decision that supersedes the old one, and **Archive** to retire a note without a replacement. **History** shows all notes, their status, earlier versions, authors, timestamps and links in both directions between replacements. A draft stays in this tab if a second writer changes the note. Compare it with the latest wording before choosing to apply and save it.
+
+- `GET /api/agent/context?project=<id>` and MCP `commonroom_context` return `openThreads`, `recentEvents`, `contextNotes` and `api`. Only active notes appear in `contextNotes`. Earlier wording is omitted. `author` and `createdAt` identify the original contribution, while `editedBy` and `editedAt` identify the latest correction. A successor has its own ID and a `supersedes` link.
+- `GET /api/context?project=<id>` returns the same active guidance under `notes`. Add `&history=1` to explicitly include archived and superseded records, their `closedBy` and `closedAt`, any `replacedBy` link, and prior versions under `history`. Legacy notes remain active under their existing project ID until changed. New and updated notes are scoped to the checkout as well.
+- Create via `POST /api/context` or `commonroom_add_context`. To update a note, POST to `/api/context/<note-id>/edit`, `/supersede` or `/archive` under that note. Send the project ID as `project` and the note’s current opaque `revision`. Edits and replacements require both `title` (160 characters maximum) and `text` (5,000 maximum). Agent writes include an active `sessionId`. The response contains `note`, which is the new successor for a replacement. A 409 means the version or status changed. Read the latest note before retrying.
+
+## Agent sessions
 
 Activity lists open sessions for the selected checkout above the review queue. Expand an agent’s task to see its last report and up to 20 distinct, recently reported files. Select a file to open it. Ignored paths are filtered out. Each agent has its own list, even when multiple agents report the same file.
 
@@ -119,7 +127,7 @@ State lives in ignored `.commonroom/state.json`, while source files remain in th
 The frontend is moving to React and TypeScript in small steps (#72). Vite handles TSX. Run `npm run typecheck` separately to check the strict TypeScript files in `src`. The Activity and Threads helpers in `src/activity.js` and `src/threads.js` opt into checking with JSDoc so the Node tests can still import them directly.
 
 - `src/main.js` owns the current project, navigation, Monaco models, polling and stale-response checks. It passes the active panel and a selection callback to `src/panel-tabs.tsx`.
-- React owns the children of `.panel-tabs` for the lifetime of the page. Activity and Threads each use a dedicated mount inside `#panel-content`. Updates reuse the same root and keyed rows. Unmount the previous panel before switching to a different root or the legacy Context renderer.
+- React owns the children of `.panel-tabs` for the lifetime of the page. Activity, Threads and Context each use a dedicated mount inside `#panel-content`. Updates reuse the same root and keyed rows. Unmount the previous panel before switching to a different root. The Context panel loads earlier versions on demand.
 - `src/threads-panel.tsx` renders the inbox, messages and composer. It observes visible replies, restores scroll per conversation and filter, and shares timestamps with Activity. The workspace retains drafts by project and target and only clears the submitted snapshot.
 - `src/sidebar-api.ts` describes the four sidebar read responses and uses the existing request helper. These are compile-time contracts. Keep them in sync with the server routes.
 

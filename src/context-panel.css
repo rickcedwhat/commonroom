@@ -1,0 +1,26 @@
+.context-root { font-size:12px; overflow-wrap:anywhere }
+.context-root header,.context-root footer { display:flex; align-items:center; gap:4px; flex-wrap:wrap }
+.context-root header { margin-bottom:12px; padding:3px; background:var(--bg); border-radius:8px }
+.context-root button:not(.primary-button) {
+  font:inherit; font-size:11px; border:0; border-radius:5px; background:transparent; color:var(--muted);
+  cursor:pointer; padding:5px 7px; overflow-wrap:anywhere; white-space:normal;
+}
+.context-root header button { flex:1 }
+.context-root header button[aria-pressed=true] { background:var(--surface); color:var(--text); box-shadow:0 1px 4px #0002; font-weight:600 }
+.context-root button:not(.primary-button):hover { background:var(--accent-soft); color:var(--accent) }
+.context-root button:disabled { opacity:.55; cursor:default }
+.context-root p { white-space:pre-wrap; color:var(--muted); line-height:1.55; margin:5px 0 10px }
+.context-root small { font-size:11px; color:var(--muted); display:block; margin:5px 0 }
+.context-root .context-card { padding:11px; scroll-margin:10px }
+.context-card:focus { outline:2px solid var(--accent) }
+.context-card b { font-size:11px; color:var(--green) }
+.context-card b[data-status=archived] { color:var(--muted) }
+.context-card b[data-status=superseded] { color:var(--amber) }
+.context-root .context-link:not(.primary-button),.context-root summary { text-align:left; padding:4px 0; font-size:11px; color:var(--accent); cursor:pointer; display:block }
+.context-root summary { display:list-item }
+.context-version,.context-card footer { margin-top:7px; border-top:1px solid var(--border); padding-top:5px }
+.context-card footer button:last-child { margin-left:auto }
+.context-root .context-composer { grid-template-columns:minmax(0,1fr) }
+.context-composer footer { justify-content:flex-end }
+.context-composer [role=alert] { border-left:3px solid var(--amber); padding:6px 10px; background:var(--surface-alt) }
+.context-composer textarea { line-height:1.5; min-height:110px }
