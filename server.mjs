@@ -1,4 +1,5 @@
 import { readContext, changeContext } from './lib/context.mjs';
+import { diagnostics } from './lib/diagnostics.mjs';
 import { normalizeReportPath, projectSessions, reconcileSessions, reportFile } from './lib/sessions.mjs';
 import { activityComparison, choices, gitComparison } from './lib/comparisons.mjs';
 import { recordText } from './lib/history.mjs';
@@ -503,6 +504,18 @@ async function api(req, res, url) {
     }
     fail(400, 'Unknown file action');
     });
+  }
+  if (route === '/api/diagnostics' && req.method === 'POST') {
+    const data = await body(req);
+    if (typeof data.path !== 'string' || !/\.[cm]?tsx?$/i.test(data.path) ||
+        typeof data.content !== 'string' || data.content.length > 1_000_000) fail(400, 'Expected a TypeScript buffer');
+    const project = await projectFor(data.project);
+    if (data.checkout !== project.checkout) fail(409, 'Project checkout changed');
+    const file = await safeFile(project, data.path);
+    const directory = await fs.realpath(project.directory);
+    if (!file.startsWith(directory + path.sep) || sharingScope(project, directory) !== data.checkout)
+      fail(409, 'Project checkout changed');
+    return json(res, 200, { markers: await diagnostics(directory, file, data.content, res) });
   }
   if (route === '/api/file' && req.method === 'GET') {
     const project = await projectFor(projectId);

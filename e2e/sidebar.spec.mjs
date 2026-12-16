@@ -89,7 +89,8 @@ const test = base.extend({
       }
       if (!origin) throw new Error('Fixture server did not start');
       await page.goto(origin + '/?project=fixture&file=demo.ts');
-      await expect(page.locator('.monaco-editor .view-line').first()).toBeVisible();
+      // The initial empty model is visible before demo.ts loads and takes focus.
+      await expect(page.locator('#editor .view-line').first()).toContainText('ready');
       if (seedActivity) await expect(page.locator('.activity-summary')).toBeVisible();
       else if (!seedTree) await expect(page.locator('.activity-list')).toContainText('You’re caught up.');
       // Add context from a second client so the normal poll sees a changed snapshot.
@@ -1000,7 +1001,7 @@ test('header actions fit long projects, inbox counts and draft recovery at split
 test.describe('File tab keyboard navigation', () => {
   test.use({ seedTree: true });
   test('arrows cross pinned regions and preserve focus through an autosave', async ({ page, workspace }) => {
-    await page.evaluate(() => localStorage.setItem('commonroom-tabs:fixture', JSON.stringify({
+    await page.addInitScript(() => localStorage.setItem('commonroom-tabs:fixture', JSON.stringify({
       paths: ['demo.ts', ...Array.from({ length: 15 }, (_, i) => 'file-' + i + '.ts')], pinned: ['demo.ts'],
     })));
     await page.reload();
@@ -1034,7 +1035,7 @@ test.describe('File tab keyboard navigation', () => {
   });
 
   test('activation reveals the requested tab even if focus moved during loading', async ({ page, workspace }) => {
-    await page.evaluate(() => localStorage.setItem('commonroom-tabs:fixture', JSON.stringify({
+    await page.addInitScript(() => localStorage.setItem('commonroom-tabs:fixture', JSON.stringify({
       paths: ['demo.ts', ...Array.from({ length: 15 }, (_, i) => 'file-' + i + '.ts')],
     })));
     await page.reload();
@@ -1383,4 +1384,40 @@ test.describe('Keyboard review', () => {
     await page.keyboard.press('Escape');
     await expect(page.locator('#activity-pending')).toContainText('2');
   });
+});
+
+test('project TypeScript diagnostics replace standalone import errors and follow edits', async ({ page, workspace }) => {
+  const pkg = join(workspace.directory, 'node_modules', 'demo-pkg');
+  await mkdir(pkg, { recursive: true });
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ exports: { '.': { types: './api.d.ts' } } }));
+  await writeFile(join(pkg, 'api.d.ts'), 'export declare function fixture(x: number): void;');
+  await writeFile(join(workspace.directory, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler', strict: true },
+  }));
+  const content = "import { fixture } from 'demo-pkg';\nfixture('bad');";
+  await writeFile(join(workspace.directory, 'case.ts'), content);
+  const check = () => page.waitForResponse(r => r.url().endsWith('/api/diagnostics') &&
+    r.request().postDataJSON().path === 'case.ts');
+  const first = check();
+  await page.goto(new URL('/?project=fixture&file=case.ts', page.url()).href);
+  const { markers } = await (await first).json();
+  expect(markers.map(m => m.code)).toEqual([2345]);
+  const errors = page.locator('#editor .squiggly-error');
+  await expect(errors).toHaveCount(1);
+  await page.locator('#editor .view-line').nth(1).click();
+  const next = check();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+Home');
+  await page.keyboard.type('fixture(42);');
+  expect((await (await next).json()).markers).toEqual([]);
+  await expect(errors).toHaveCount(0);
+});
+
+test('standalone semantic checks remain available without a tsconfig', async ({ page, workspace }) => {
+  await writeFile(join(workspace.directory, 'standalone.ts'), "const local: number = 'wrong';");
+  const response = page.waitForResponse(r => r.url().endsWith('/api/diagnostics') &&
+    r.request().postDataJSON().path === 'standalone.ts');
+  await page.goto(new URL('/?project=fixture&file=standalone.ts', page.url()).href);
+  expect((await (await response).json()).markers).toBeNull();
+  await expect(page.locator('#editor .squiggly-error')).toHaveCount(1);
 });
