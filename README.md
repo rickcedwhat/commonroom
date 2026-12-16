@@ -42,6 +42,13 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 - Pending agent and Unknown edits shade added lines green in the editor. A red bar at each deletion expands to show the removed text; the shading clears when the project is marked reviewed. Older activity recorded before Commonroom stored review baselines is labeled as unavailable.
 - Consecutive UI saves of the same file form one activity. If the latest activity is immediately undone back to its original content within 10 seconds, it disappears. A comment, review, or agent action between the edit and undo keeps both edits in the trail.
 
+## Comparing changes
+
+- In **Activity**, open an edit’s **••• → View diff**. Expand a summary and use the same menu on a file to step through its individual edits. **Open current** opens the live path when it still exists.
+- **Compare** opens a read-only Monaco viewer. Choose one of the latest 100 commits across refs (select a parent for merges), a local or remote-tracking branch against saved working files including non-ignored untracked files, or an agent session. The arrows jump between hunks. Git alone cannot identify the Commonroom actor. Session entries compare each attributed edit separately so intervening work stays separate.
+- Close the viewer or choose **Since review** to return to the unchanged review queue. Remote-tracking branches use the last fetched revision. Comparisons never switch branches, stage changes or advance the review checkpoint. Project exclusions still apply. Git previews stop after 200 files or 12 MB of text, and session previews after 16 MiB. Unavailable files stay listed.
+- New text edits store local before and after revisions in the ignored state file. This can include deleted content. SHA-256 deduplication and eviction keep the latest 512 distinct revisions or 16 MiB of UTF-8 text per project, whichever fills first. Review baselines and current snapshots are separate. Coalesced saves keep the first and final versions. Rename, Trash and Restore stay separate from text saves. History is scoped to the project ID and canonical checkout directory. Comparisons check current and historical paths against project exclusions. Missing, expired or unverifiable revisions never fall back to current disk text. Revisions saved before checkout tracking are unavailable.
+
 ## Agent bridge
 
 The local JSON API and MCP bridge are the integration points for a Codex companion. The bridge runs with `npm run bridge` over stdio and exposes project context, questions, activity, replies, edit attribution, summaries, and IDE links. Register `node /path/to/commonroom/bridge/mcp.mjs` as a local MCP server in the agent client you use. Start the Commonroom app first.
