@@ -13,6 +13,8 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 
 ## Editing and comments
 
+- With a file tab focused, Left and Right move between tabs in display order, including pinned files. Home and End jump to the first and last tabs. Enter or Space opens the focused file. Shift+F10 opens the menu for a file tab or Explorer row. Escape returns focus to the source.
+- In narrow windows, hover the project picker or focus it with the keyboard to see the full project name.
 - Use the arrow keys in Explorer to navigate visible rows, expand folders or move to a parent. Press Enter to open a file. Blue dots mark files pending review. Folder counts show distinct pending paths.
 - **Project links** sits below the tree. Add HTTP or HTTPS links without embedded credentials. The first two are pinned automatically. Use **View all** to edit, remove or replace pins, then **Back to files** or Escape to return. Links open in a separate tab. They are stored per project in this browser, so avoid URLs with secrets.
 - **Local servers** and imported links appear under **View all** for dashboard projects with a matching ID and canonical directory. The first two services appear by default until you customize your pins. A saved link takes precedence over the same imported URL. Imported URLs omit queries and fragments. Local links remain available during outages.

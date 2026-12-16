@@ -5,7 +5,8 @@ import { mountActivity } from './activity-panel.tsx';
 import { mountThreads } from './threads-panel.tsx';
 import { installTimes } from './time.js';
 import { folderChain, installBreadcrumbs } from './explorer.js';
-import { installTabMenu, revealActiveTab, tabParents } from './tabs.js';
+import { mountFileTabs } from './file-tabs';
+import { installTabMenu, revealActiveTab } from './tabs.js';
 import { draftStore } from './drafts.js';
 import { recoveryDialog } from './recovery.js';
 import { isAgentReply, pendingRequest, panelDrafts } from './threads.js';
@@ -62,7 +63,7 @@ $('#app').innerHTML = `
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">commonroom<span class="brand-dot">.</span></div>
-      <div class="project-picker"><label for="project-select">Project</label><select id="project-select" aria-label="Project"></select></div>
+      <div class="project-picker"><label for="project-select">Project</label><select id="project-select" aria-label="Project"></select><span class="project-name" aria-hidden="true"></span></div>
       <span id="branch" class="branch"></span><span class="top-spacer"></span>
       <button id="files-toggle" class="top-action mobile-files" type="button">Files</button>
       <span class="local-status"><span class="live-dot"></span> Local workspace</span>
@@ -73,7 +74,7 @@ $('#app').innerHTML = `
       <aside class="explorer"><div class="explorer-head"><span>Explorer</span><span class="explorer-head-actions"><button id="collapse-folders" disabled type="button" aria-label="Collapse All" title="Collapse All"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><path d="M2 11V2h9"/><rect x="5" y="5" width="9" height="9" rx="1"/><path d="M7 9.5h5"/></svg></button><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div class="tree-heading"><span id="tree-project"></span><span id="file-count"></span></div><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="project-links"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
       <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
       <main class="main-area">
-        <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"><div class="tab-region pinned-tabs" role="presentation"></div><div class="tab-region regular-tabs" role="presentation"></div></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
+        <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
         <nav id="breadcrumbs" aria-label="Active file path" hidden></nav>
         <div id="notice" class="notice hidden" role="status"></div>
         <div id="editor" class="editor" aria-label="Code editor"></div>
@@ -176,9 +177,13 @@ function updateUrl() {
   if (state.activeThread) url.searchParams.set('thread', state.activeThread); else url.searchParams.delete('thread');
   history.replaceState(null, '', url);
 }
+function updateProjectName() {
+  $('.project-name').textContent = $('#project-select').selectedOptions[0]?.textContent || '';
+}
 function renderProjects() {
   $('#project-select').innerHTML = state.projects.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('');
   $('#project-select').value = state.project;
+  updateProjectName();
 }
 const tabStorageKey = () => `commonroom-tabs:${state.project}`;
 function activeTab() { return state.tabs.find(tab => tab.path === state.file); }
@@ -297,22 +302,14 @@ $('#compare').onclick = async () => {
 };
 
 const renderBreadcrumbs = installBreadcrumbs($('#breadcrumbs'), revealFolder);
+const drawTabs = mountFileTabs($('#file-tabs'));
 function renderTabs() {
   renderBreadcrumbs(state.file);
   $('#compare').hidden = !activeTab()?.conflict;
-  const strip = $('#file-tabs');
-  const parents = tabParents(state.tabs);
-  const pinned = [], regular = [];
-  state.tabs.forEach((tab, index) => {
-    const suffix = parents[index] ? `<span class="tab-parent">· ${escapeHtml(parents[index])}</span>` : '';
-    const dirty = tab.model && tab.model.getValue() !== tab.savedContent;
-    const status = tab.conflict ? 'Conflict' : dirty ? 'Unsaved' : '';
-    const html = `<div class="file-tab ${tab.path === state.file ? 'active' : ''} ${tab.conflict ? 'conflict' : ''}" role="presentation"><button type="button" role="tab" aria-haspopup="menu" aria-selected="${tab.path === state.file}" data-tab="${escapeHtml(tab.path)}" aria-label="${escapeHtml(tab.path)}${tab.pinned ? ', pinned' : ''}${status ? ', ' + status : ''}" title="${escapeHtml(tab.path)}">${tab.pinned ? '<svg class="pin" viewBox="0 0 16 16" role="img" aria-label="Pinned"><path d="M5 1h6v2l-1 1v4l3 2v1H8.6L8 16l-.6-5H3v-1l3-2V4L5 3z"/></svg>' : ''}${isImageFile(tab.path) ? '<span class="media-tab-icon" aria-hidden="true">▧</span>' : ''}<span class="file-tab-name">${escapeHtml(tab.path.split('/').at(-1))}</span>${suffix}${status ? `<span class="tab-indicator" title="${status}" aria-label="${status}"></span>` : ''}</button><button type="button" class="tab-close" data-close-tab="${escapeHtml(tab.path)}" aria-label="Close ${escapeHtml(tab.path)}" title="Close ${escapeHtml(tab.path)}">×</button></div>`;
-    (tab.pinned ? pinned : regular).push(html);
-  });
-  strip.querySelector('.pinned-tabs').innerHTML = pinned.join('');
-  strip.querySelector('.regular-tabs').innerHTML = regular.join('');
-  revealActiveTab(strip);
+  drawTabs(state.tabs.map(tab => ({
+    path: tab.path, pinned: !!tab.pinned, image: isImageFile(tab.path),
+    status: tab.conflict ? 'Conflict' : tab.model && tab.model.getValue() !== tab.savedContent ? 'Unsaved' : '',
+  })), state.file);
 }
 function countFiles(nodes) { return nodes.reduce((n, item) => n + (item.type === 'file' ? 1 : countFiles(item.children || [])), 0); }
 const folderStorageKey = () => `commonroom-folders:${state.project}`;
@@ -1151,6 +1148,7 @@ $('#project-select').onchange = async e => {
   clearTimeout(state.saveTimer);
   if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile();
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
+  updateProjectName();
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
@@ -1296,10 +1294,22 @@ $('#explorer-menu').addEventListener('keydown', event => {
     const row = [...document.querySelectorAll('#file-tree [data-file], #file-tree [data-folder]')]
       .find(el => el.dataset.file === path || el.dataset.folder === path);
     (type === 'directory' ? row?.querySelector('summary') : row || $('#explorer-add'))?.focus();
+  } else if (event.key === 'Home' || event.key === 'End') {
+    event.preventDefault();
+    buttons.at(event.key === 'Home' ? 0 : -1)?.focus();
   } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault();
     buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
   }
+});
+$('#file-tree').addEventListener('keydown', event => {
+  if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+  const row = event.target.closest('summary, [data-file]');
+  if (!row) return;
+  event.preventDefault();
+  const rect = row.getBoundingClientRect();
+  showExplorerMenu(rect.left, rect.bottom, row.dataset.file || row.closest('[data-folder]').dataset.folder,
+    row.dataset.file ? 'file' : 'directory');
 });
 $('#file-tree').addEventListener('contextmenu', event => {
   const file = event.target.closest('[data-file]'), folder = event.target.closest('[data-folder]');
