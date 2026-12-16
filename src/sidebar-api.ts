@@ -76,6 +76,7 @@ export interface AgentSession {
   startedAt: string;
   lastReport: string;
   stale: boolean;
+  pathsUnavailable: boolean;
   intent: string | null;
   files: { path: string; at: string }[];
 }

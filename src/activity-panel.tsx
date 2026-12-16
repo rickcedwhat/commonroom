@@ -115,6 +115,7 @@ function SessionList({ model, paths }: { model: ActivityProps; paths: Map<string
           {' · '}{files.length} reported {files.length === 1 ? 'file' : 'files'}</small>
         {intent && <small className="agent-intent" data-current={here}>Plans to edit · {intent}</small>}
       </summary>
+      {session.pathsUnavailable && <small>Some reported paths could not be verified.</small>}
       {intent && <div>{link(intent)}</div>}
       <small>Last report · {new Date(session.lastReport).toLocaleString()}</small>
       {files.length > 0 && <small>Recently reported</small>}

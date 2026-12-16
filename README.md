@@ -48,7 +48,7 @@ Activity lists open sessions for the selected checkout above the review queue. E
 
 - **Plans to edit** means the agent explicitly called `commonroom_working_file` with an existing file path. It expires in five minutes. Repeat to renew, pass `path: null` to clear it, or call `commonroom_report_change` on that path after saving. Intent never attributes an edit or locks the file.
 - **Recently reported** comes from `commonroom_report_change`. A report can update the list even if the file hash is unchanged. An open session alone never claims an external edit.
-- After 30 minutes without a working-file or change report, an open session moves to **All → inactive**. A new report brings it back. There is no automatic heartbeat. Ending a session removes its indicator and keeps its Activity history. Sessions started before checkout tracking appear after their next explicit file report.
+- After 30 minutes without a working-file or change report, an open session moves to **All → inactive**. A new report brings it back. There is no automatic heartbeat. Ending a session removes its indicator and keeps its Activity history. Start a fresh session after changing checkouts or upgrading from a version without checkout tracking. Reports use project-relative paths and reject symlinks.
 
 ## Comparing changes
 

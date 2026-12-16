@@ -997,7 +997,7 @@ test.describe('File tab keyboard navigation', () => {
       paths: ['demo.ts', ...Array.from({ length: 15 }, (_, i) => 'file-' + i + '.ts')], pinned: ['demo.ts'],
     })));
     await page.reload();
-    await expect(page.locator('.monaco-editor .view-line').first()).toBeVisible();
+    await expect(page.locator('#editor .view-line').first()).toContainText('ready');
     const first = page.locator('[data-tab="demo.ts"]');
     const next = page.locator('[data-tab="file-0.ts"]');
     const last = page.locator('[data-tab="file-14.ts"]');
