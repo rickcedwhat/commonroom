@@ -132,3 +132,11 @@
   .links-full .server-label { flex-basis:100% }
   .project-link:has(.start-service) .server-label { padding-block:3px }
 }
+
+#project-links .agent-access { width:100%; margin-top:10px; border:1px solid var(--border); color:var(--text) }
+.link-dialog p, .access-row small { display:block; color:var(--muted); line-height:1.5; font-size:12px }
+.link-dialog [role=alert] { color:light-dark(#b32d39,#ff9a9a) }
+.agent-links { width:min(440px,94vw); max-height:85vh; overflow:auto }
+.access-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-top:1px solid var(--border) }
+.access-row > div { min-width:0 }
+#project-links .access-row button { flex:none; color:var(--accent) }

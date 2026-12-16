@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
+import { AgentLinks, revokeIfShared } from './agent-links';
 import { confirmAction } from './confirm.js';
 import { useDashboard, type Destination, type Service } from './dashboard';
 
@@ -51,10 +52,19 @@ function Icon({ name }: { name: keyof typeof shapes }) {
 }
 
 function LinkDialog({ dialog, pinned, close, save, replace, remove }: {
-  dialog: Dialog; pinned: Link[]; close: () => void; save: (link: Link) => string | undefined;
-  replace: (id: string) => void; remove: (link: Link) => void;
+  dialog: Dialog; pinned: Link[]; close: () => void; save: (link: Link) => Promise<string | undefined>;
+  replace: (id: string) => void; remove: (link: Link) => Promise<void>;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState('');
+  async function submit(action: () => Promise<string | void>) {
+    if (saving) return;
+    setSaving(true);
+    try { setProblem(await action() || ''); }
+    catch { setProblem('Could not verify agent access. Please retry.'); }
+    finally { setSaving(false); }
+  }
   useLayoutEffect(() => {
     const el = ref.current!;
     el.showModal();
@@ -62,7 +72,7 @@ function LinkDialog({ dialog, pinned, close, save, replace, remove }: {
   }, []);
   const link = dialog.link;
   return <dialog ref={ref} className="link-dialog" aria-labelledby="link-heading"
-    onCancel={event => { event.preventDefault(); close(); }}>
+    onCancel={event => { event.preventDefault(); if (!saving) close(); }}>
     {dialog.kind === 'replace' ? <>
       <h2 id="link-heading">Pin {dialog.link.name}</h2>
       <p>Which shortcut should this replace?</p>
@@ -81,20 +91,17 @@ function LinkDialog({ dialog, pinned, close, save, replace, remove }: {
         invalid.setCustomValidity('');
         return;
       }
-      const problem = save({ id: link?.id ?? crypto.randomUUID(), name: name.value.trim(), url: url.href });
-      if (problem) {
-        address.setCustomValidity(problem);
-        address.reportValidity();
-        address.setCustomValidity('');
-      }
+      void submit(() => save({ id: link?.id ?? crypto.randomUUID(), name: name.value.trim(), url: url.href }));
     }}>
       <h2 id="link-heading">{link ? 'Edit project link' : 'Add project link'}</h2>
-      <label>Name<input required name="name" defaultValue={link?.name} maxLength={80} placeholder="Web app"/></label>
-      <label>URL<input required name="url" type="url" defaultValue={link?.url} placeholder="http://localhost:5173"/></label>
+      <label>Name<input disabled={saving} required name="name" defaultValue={link?.name} maxLength={80} placeholder="Web app"/></label>
+      <label>URL<input disabled={saving} required name="url" type="url" defaultValue={link?.url} placeholder="http://localhost:5173"/></label>
+      {link && <p>Editing or removing this link stops sharing it with agents.</p>}
+      {problem && <p role="alert">{problem}</p>}
       <footer>
-        {link && <button type="button" className="remove-link" onClick={() => remove(link)}>Remove</button>}
-        <button type="button" onClick={close}>Cancel</button>
-        <button className="save-link">{link ? 'Save' : 'Add link'}</button>
+        {link && <button disabled={saving} type="button" className="remove-link" onClick={() => submit(() => remove(link))}>Remove</button>}
+        <button disabled={saving} type="button" onClick={close}>Cancel</button>
+        <button disabled={saving} className="save-link">{link ? 'Save' : 'Add link'}</button>
       </footer>
     </form>}
   </dialog>;
@@ -147,6 +154,7 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
   const slots = pins.map((id, index) => all.find(link => link.id === id) ??
     { id, name: 'Unavailable shortcut ' + (index + 1), url: '' });
   const pinned = slots.filter(link => link.url);
+  const [access, setAccess] = useState(false);
   const [full, setFull] = useState(false);
   const [dialog, setDialog] = useState<Dialog>();
   const host = useRef<HTMLDivElement>(null);
@@ -212,6 +220,7 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
   async function remove(link: Link) {
     if (await confirmAction({ title: 'Remove project link?', path: link.name, quote: link.url,
       detail: 'This removes the shortcut from this project in this browser.', action: 'Remove link' })) {
+      await revokeIfShared(project, link.id);
       write({ links: links.filter(item => item.id !== link.id), pins: pins.filter(id => id !== link.id) }, back.current);
     }
   }
@@ -252,7 +261,7 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
   </div>;
   const add = <button className="add-link" onClick={() => setDialog({ kind: 'edit' })}><Icon name="add"/>Add link</button>;
   return <div ref={host} className={full ? 'links-full' : 'links-dock'} onKeyDown={event => {
-    if (event.key === 'Escape' && full && !dialog) { event.preventDefault(); setFull(false); }
+    if (event.key === 'Escape' && full && !dialog && !access) { event.preventDefault(); setFull(false); }
   }}>
     {full ? <>
       <div className="links-header"><button id="back-to-files" ref={back} aria-label="Back to files" title="Back to files"
@@ -267,6 +276,7 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
           <div className="links-caption">Links</div>
         </>}
         {shortcuts.map(row)}{add}
+        <button className="agent-access" onClick={() => setAccess(true)}>Agent access</button>
       </div>
     </> : <>
       <div className="links-header">
@@ -281,13 +291,15 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
       {!collapsed && (pinned.length ? pinned.map(row) : all.length ?
         <small>Pin links from View all</small> : add)}
     </>}
+    {access && <AgentLinks project={project} links={shortcuts} services={offline ? [] : snapshot?.services ?? []} close={() => setAccess(false)}/>}
     {dialog && <LinkDialog dialog={dialog} pinned={slots} close={() => setDialog(undefined)}
       remove={remove} replace={id => write({ pins: pins.map(pin => pin === id ? dialog.link!.id : pin), collapsed: false })}
-      save={link => {
+      save={async link => {
         const duplicate = all.find(item => item.id !== link.id && identity(item.url) === identity(link.url));
         if (duplicate && !duplicate.imported) return 'This link is already saved.';
         const nextPins = [...new Set(pins.map(id => id === duplicate?.id ? link.id : id))];
         if (!dialog.link && nextPins.length < 2 && !nextPins.includes(link.id)) nextPins.push(link.id);
+        if (dialog.link) await revokeIfShared(project, link.id);
         write({ links: dialog.link ? links.map(item => item.id === link.id ? link : item) : [...links, link],
           pins: nextPins, collapsed: false }, viewAll.current);
       }}/>}

@@ -4,7 +4,9 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -67,6 +69,60 @@ test('dashboard scopes status, verifies starts and never forwards dashboard inte
   assert.equal(initial.services[0].status, 'Stopped');
   assert.deepEqual(initial.links, [{ name: 'Docs', url: 'https://example.test/docs' }]);
   assert.doesNotMatch(JSON.stringify(initial), /private|other-web|command|recentLogs|directory/);
+  await t.test('MCP shares only sanitized project destinations and never reuses a stale status', async () => {
+    const client = new Client({ name: 'test', version: '1.0.0' });
+    const transport = new StdioClientTransport({
+      command: process.execPath, args: ['bridge/mcp.mjs'], env: { COMMONROOM_URL: origin },
+    });
+    const name = 'commonroom_project_links';
+    const lookup = async (project = 'sample') => {
+      const result = await client.callTool({ name, arguments: { project } });
+      assert.ok(!result.isError);
+      return JSON.parse(result.content[0].text);
+    };
+    const shareURL = origin + '/api/link-sharing?project=sample';
+    const headers = { origin, 'x-commonroom': 'link-sharing', 'content-type': 'application/json' };
+    const share = body => fetch(shareURL, { method: 'POST', headers, body: JSON.stringify(body) });
+    await client.connect(transport);
+    try {
+      const tools = (await client.listTools()).tools;
+      assert.equal(tools.find(tool => tool.name === name).annotations.readOnlyHint, true);
+      assert.equal((await client.callTool({ name, arguments: { project: 'missing' } })).isError, true);
+      const sample = await lookup();
+      assert.equal(sample.dashboard, 'connected');
+      assert.ok(Number.isFinite(Date.parse(sample.checkedAt)));
+      assert.deepEqual(sample.services, [{ name: 'Web app', url: 'http://localhost:' + port + '/', status: 'Stopped' }]);
+      assert.deepEqual(sample.links, []);
+      assert.equal((await fetch(shareURL)).status, 403);
+      const { revision } = await (await fetch(shareURL, { headers })).json();
+      const payload = { id: 'local', action: 'share', revision, name: 'Docs', url: 'https://example.test/docs?token=private#private' };
+      assert.equal((await share({ ...payload, url: 'https://user:pass@example.test' })).status, 400);
+      assert.equal((await share({ ...payload, url: 'javascript:alert(1)' })).status, 400);
+      const granted = await (await share(payload)).json();
+      assert.equal((await share(payload)).status, 409);
+      assert.deepEqual((await lookup()).links, [{ name: 'Docs', url: 'https://example.test/docs' }]);
+      assert.deepEqual((await lookup('other')).links, []);
+      assert.doesNotMatch(await readFile(join(directory, 'state.json'), 'utf8'), /private/);
+      service.isStarting = true;
+      assert.equal((await lookup()).services[0].status, 'Unknown');
+      service.isStarting = false;
+      main.directory = tmpdir();
+      const unmatched = await lookup();
+      assert.equal(unmatched.dashboard, 'unmatched');
+      assert.deepEqual(unmatched.services, []);
+      main.directory = directory;
+      offline = true;
+      const down = await lookup();
+      assert.equal(down.dashboard, 'unavailable');
+      assert.deepEqual(down.services, []);
+      assert.deepEqual(down.links, [{ name: 'Docs', url: 'https://example.test/docs' }]);
+      assert.equal((await share({ id: 'local', action: 'revoke', revision: granted.revision })).status, 200);
+      assert.deepEqual((await lookup()).links, []);
+      offline = false;
+      assert.equal((await lookup()).services[0].status, 'Stopped');
+      assert.equal(requests.length, 0);
+    } finally { await client.close(); }
+  });
   const start = (extra, source = origin) => fetch(origin + '/api/dashboard/start', { method: 'POST',
     headers: { origin: source, 'x-commonroom': 'start', 'content-type': 'application/json' },
     body: JSON.stringify({ project: 'sample', serviceId: 'web', revision: initial.services[0].revision, ...extra }) });

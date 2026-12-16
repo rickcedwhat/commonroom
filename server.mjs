@@ -1,3 +1,4 @@
+import { agentLinks, sharingScope, sharingSnapshot, changeSharing } from './lib/agent-links.mjs';
 import { dashboardFor, startService } from './lib/dashboard.mjs';
 import { makeAnchor } from './lib/anchors.mjs';
 import http from 'node:http';
@@ -320,6 +321,19 @@ async function checkedAnchor(project, data) {
 async function api(req, res, url) {
   const route = url.pathname;
   if (route === '/api/projects' && req.method === 'GET') return json(res, 200, { projects: await projects(), platform: process.platform });
+  if (route === '/api/agent/links' && req.method === 'GET') {
+    const project = await projectFor(url.searchParams.get('project'));
+    return json(res, 200, await agentLinks(store, project, req.socket.localPort));
+  }
+  if (route === '/api/link-sharing' && ['GET', 'POST'].includes(req.method)) {
+    if (req.headers['x-commonroom'] !== 'link-sharing' ||
+        (req.method === 'POST' && req.headers.origin !== 'http://' + req.headers.host)) fail(403, 'Use Commonroom to manage link sharing');
+    const project = await projectFor(url.searchParams.get('project'));
+    const scope = await sharingScope(project);
+    if (req.method === 'POST') return json(res, 200, await changeSharing(store, scope, await body(req)));
+    await store.queue;
+    return json(res, 200, sharingSnapshot(store.state, scope));
+  }
   if (route === '/api/dashboard' && req.method === 'GET') {
     const project = await projectFor(url.searchParams.get('project'));
     return json(res, 200, await dashboardFor(project, req.socket.localPort));
