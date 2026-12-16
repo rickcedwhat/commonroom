@@ -1,9 +1,10 @@
 import { test as base, expect } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sharingScope } from '../lib/agent-links.mjs';
 import { createInterface } from 'node:readline';
 
 const test = base.extend({
@@ -72,7 +73,7 @@ const test = base.extend({
       const reviewBases = {};
       if (seedReview) {
         await writeFile(join(directory, path), 'const ready = true;\nrun();\nfinish();\n');
-        reviewBases.fixture = { [path]: 'const ready = false;\nrun();\nobsolete();\nfinish();\n', 'other.ts': null };
+        reviewBases.fixture = { [path]: { checkout: sharingScope({ id: projectId }, await realpath(directory)), content: 'const ready = false;\nrun();\nobsolete();\nfinish();\n' }, 'other.ts': null };
       }
       await writeFile(state, JSON.stringify({ events, summaries, threads, reviewBases }));
       child = spawn(process.execPath, ['server.mjs'], {
@@ -1237,7 +1238,7 @@ test.describe('Keyboard review', () => {
     await page.emulateMedia({ colorScheme: scheme });
     const writes = [];
     page.on('request', req => {
-      if (req.method() === 'POST' && req.url().includes('/api/review')) writes.push(req.postDataJSON());
+      if (req.method() === 'POST' && req.url().endsWith('/api/review/file')) writes.push(req.postDataJSON());
     });
     const panel = page.locator('.review-walk');
     await page.locator('.start-review').click();
@@ -1251,7 +1252,7 @@ test.describe('Keyboard review', () => {
     await page.keyboard.press('c');
     await expect(page.locator('.review-excerpt')).toContainText('- obsolete();');
     await page.locator('#comment-input').fill('Why remove this?');
-    const posted = page.waitForResponse(r => r.url().endsWith('/api/threads') && r.request().method() === 'POST');
+    const posted = page.waitForResponse(r => r.url().endsWith('/api/review/threads') && r.request().method() === 'POST');
     await page.locator('#post-comment').click();
     const thread = (await (await posted).json()).thread;
     expect(thread.messages[0].text).toContain('obsolete();');
@@ -1284,6 +1285,59 @@ test.describe('Keyboard review', () => {
     await expect(page.locator('#editor .view-line').first()).toContainText('r c');
   });
 
+  test('retargeting a deletion question keeps the excerpt and uses the new selection', async ({ page, workspace }) => {
+    await page.locator('.start-review').click();
+    await expect(page.locator('.review-walk')).toContainText('Hunk 1 of 2');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('c');
+    await page.locator('#comment-input').fill('Still needed?');
+    await page.locator('#editor .view-line').first().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' // amended');
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.getByText('Use current selection').click();
+    await expect(page.locator('.review-excerpt')).toContainText('obsolete();');
+    await expect(page.locator('#comment-input')).toHaveValue('Still needed?');
+    const posted = page.waitForResponse('**/api/review/threads');
+    await page.locator('#post-comment').click();
+    const { thread } = await (await posted).json();
+    expect(thread.anchor.line).toBe(1);
+    expect(thread.anchor.endLine).toBe(2);
+    expect(thread.messages[0].text).toContain('- obsolete();');
+  });
+
+  test('a server rollback cannot turn a verified review into an unchecked approval', async ({ page, workspace }) => {
+    await page.locator('.start-review').click();
+    const panel = page.locator('.review-walk');
+    await expect(panel).toContainText('Hunk 1 of 2');
+    const writes = [];
+    await page.route('**/api/review/*', async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      writes.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ status: 404, json: { error: 'Unknown route' } });
+    });
+    await page.keyboard.press('r');
+    await expect(page.getByText('Unknown route')).toBeVisible();
+    expect(writes).toEqual(['/api/review/file']);
+    await expect(panel).toContainText('0 reviewed · 2 pending');
+  });
+
+  test('approval followed by a failed refresh cannot claim the queue is empty', async ({ page, workspace }) => {
+    await page.locator('.start-review').click();
+    const panel = page.locator('.review-walk');
+    await expect(panel).toContainText('Hunk 1 of 2');
+    await page.keyboard.press('r');
+    await expect(panel).toContainText('Earlier diff unavailable');
+    await page.route('**/api/review?project=fixture', route => route.abort());
+    await page.keyboard.press('r');
+    await expect(panel).toContainText('Waiting for the latest queue');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#panel-content')).toContainText('Waiting for the latest queue');
+    await page.unroute('**/api/review?project=fixture');
+    await expect(page.locator('.activity-list')).toContainText('You’re caught up.');
+  });
+
   test('missing files are explicit and navigation never approves them', async ({ page, workspace }) => {
     await rm(join(workspace.directory, 'other.ts'));
     await page.locator('.start-review').click();
@@ -1302,11 +1356,11 @@ test.describe('Keyboard review', () => {
     await page.locator('.start-review').click();
     const panel = page.locator('.review-walk');
     await expect(panel).toContainText('Hunk 1 of 2');
-    await page.route('**/api/review/items', async route => {
+    await page.route('**/api/review/file', async route => {
       await writeFile(join(workspace.directory, 'demo.ts'), 'changed on disk');
       await route.continue();
     });
-    const denied = page.waitForResponse('**/api/review/items');
+    const denied = page.waitForResponse('**/api/review/file');
     await page.keyboard.press('r');
     expect((await denied).status()).toBe(409);
     await expect(panel).toContainText('0 reviewed · 2 pending');

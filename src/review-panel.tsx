@@ -6,6 +6,7 @@ export type Walk = {
   summaries: SidebarResponses['review']['summaries'];
   path: string;
   done: number;
+  unconfirmed: boolean;
   index: number;
   hunks: number;
   message: string;
@@ -51,12 +52,13 @@ export function ReviewPanel({ walk, pending, counts, busy }: Props) {
     onKeyDown={event => {
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
       const key = event.key;
-      if (!Object.hasOwn(actions, key)) return;
+      if (!Object.hasOwn(actions, key) || (walk.unconfirmed && key !== 'Escape')) return;
       event.preventDefault();
       event.stopPropagation();
       if (actions[key]![2] && !busy && !(event.repeat && ['r', 'c', 'Escape'].includes(key))) act(key);
     }}>
     <header><strong>Review</strong>{button('Escape')}</header>
+    {walk.unconfirmed ? <p role="status">Review saved. Waiting for the latest queue…</p> : <>
     <div className="walk-status" aria-live="polite">
       {walk.done} reviewed · {files.length} pending
       <progress aria-label="Review progress" value={walk.done} max={Math.max(1, walk.done + files.length)} />
@@ -87,5 +89,6 @@ export function ReviewPanel({ walk, pending, counts, busy }: Props) {
         <small>Shortcuts work here. Press Ctrl/⌘ + Alt + Y in the editor to return.</small>
       </footer>
     </> : <p role="status">No pending changes. You’re caught up.</p>}
+    </>}
   </section>;
 }

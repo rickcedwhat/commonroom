@@ -38,7 +38,7 @@ const state = {
   file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], sessions: [], contextNotes: [], historyRevision: null,
   panel: 'activity', panelOpen: true, threadFilter: 'open', threadsScope: 'all', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
-  reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
+  queueUnconfirmed: false, reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
 };
 const collapsedActivity = new Set();
 const $ = selector => document.querySelector(selector);
@@ -435,7 +435,11 @@ function renderThreads() {
       anchor.text = text;
       renderThreads();
     },
-    onRetarget() { if (anchor) openComposer(null, anchor.thread, anchor.text); },
+    onRetarget() {
+      if (!anchor) return;
+      const review = anchor.reviewContext ? { context: anchor.reviewContext, checkout: anchor.reviewCheckout } : null;
+      openComposer(null, anchor.thread, anchor.text, review);
+    },
     async onDiscard() {
       if (!anchor || state.anchor !== anchor || submitting.has(anchor.key)) return;
       const draft = draftsByTarget.get(anchor.key);
@@ -649,10 +653,11 @@ async function refreshSide(renderExplorer = true, treeChanged = false) {
   const { threads, events, review, context } = await readSidebar(projectId, api);
   if (projectId !== state.project || request !== sideRequest) return;
   const signature = JSON.stringify([projectId, threads, events, review, context]);
-  if (!renderExplorer && !treeChanged && signature === state.sideSignature) {
+  if (!state.queueUnconfirmed && !renderExplorer && !treeChanged && signature === state.sideSignature) {
     refreshReviewDiff();
     return;
   }
+  state.queueUnconfirmed = false;
   state.sideSignature = signature;
   state.counts = review.counts;
   state.pendingSummaries = review.summaries;
@@ -1077,14 +1082,14 @@ function openComposer(line = null, thread = null, text = '', review = null) {
     const name = lines[i]?.match(/\b(?:function|class|const|let|interface|type)\s+([\w$]+)/)?.[1];
     if (name && !symbols.includes(name)) symbols.push(name);
   }
-  const key = review ? draftKey('review-comment', state.file, start, end, review.context) : draftKey('comment', state.file, start, end);
+  const key = review ? draftKey('review-comment', state.file, start, end, review.checkout, review.context) : draftKey('comment', state.file, start, end);
   if (text && !thread && state.anchor?.key !== key) {
     if (draftsByTarget.get(key)?.['comment-input']) return notice('There is already a draft at that selection.', 'error');
     draftsByTarget.clear(state.anchor.key, draftsByTarget.get(state.anchor.key));
     draftsByTarget.set(key, { 'comment-input': text });
   }
   if (!thread) text = draftsByTarget.get(key)?.['comment-input'] ?? text;
-  state.anchor = { key, reviewContext: review?.context, focusRequest: ++composerFocusRequest, file: state.file, content, line: start, endLine: end, symbols, choice: end > start ? 'range' : 'line', thread, text };
+  state.anchor = { key, reviewContext: review?.context, reviewCheckout: review?.checkout, focusRequest: ++composerFocusRequest, file: state.file, content, line: start, endLine: end, symbols, choice: end > start ? 'range' : 'line', thread, text };
   state.activeThread = null;
   state.threadFilter = 'open';
   showPanel('threads');
@@ -1103,8 +1108,8 @@ async function submitAnchor() {
     const [kind, symbol] = draft.choice.split(':');
     const anchor = { line: draft.line, endLine: draft.endLine, kind, symbol, revision: state.hash };
     const message = draft.reviewContext ? text + '\n\n' + draft.reviewContext : text;
-    const route = draft.thread ? '/api/threads/' + draft.thread + '/reattach' : '/api/threads';
-    const { thread } = await api(route, { method: 'POST', body: JSON.stringify({ project: state.project, path: draft.file, text: message, anchor }) });
+    const route = draft.thread ? '/api/threads/' + draft.thread + '/reattach' : draft.reviewContext ? '/api/review/threads' : '/api/threads';
+    const { thread } = await api(route, { method: 'POST', body: JSON.stringify({ project: state.project, path: draft.file, text: message, anchor, reviewCheckout: draft.reviewCheckout }) });
     if (!draft.thread && !draftsByTarget.clear(draft.key, submitted)) { await refreshSide(); return; }
     if (state.anchor !== draft) {
       if (state.anchor?.key === draft.key && !draft.thread && !draftsByTarget.get(draft.key)) state.anchor.text = '';
@@ -1203,6 +1208,7 @@ $('#project-select').onchange = async e => {
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   walk = null; reviewMode.reset();
   state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
+  state.queueUnconfirmed = false;
   state.tree = []; state.events = []; state.pending = []; state.summaries = []; state.sessions = []; state.counts = {};
   state.contextNotes = []; state.historyRevision = null; state.sideSignature = null; state.activeThread = null;
   renderQuestionsCount(); renderPanel();
@@ -1517,6 +1523,8 @@ function walkModel() {
     message = tab.conflict ? 'Resolve the file conflict before review.' : 'Waiting for your edits to save…';
   } else if (!state.reviewDiff || state.reviewDiffKey !== reviewKey(tab, current)) {
     message = 'Loading changes…';
+  } else if (!state.reviewDiff.checkout) {
+    message = 'This server cannot verify file reviews. Update Commonroom.';
   } else {
     canMark = true;
     hunks = state.reviewDiff.hunks.length;
@@ -1524,7 +1532,7 @@ function walkModel() {
     else if (!hunks) message = 'No remaining text differences.';
     else if (state.reviewDiff.includesUiEdits) message = 'Includes your saved edits.';
   }
-  return { path, done: walk.done, index, hunks, message, canMark, canReload, act: walkAction, summaries: state.pendingSummaries || state.summaries };
+  return { path, unconfirmed: state.queueUnconfirmed, done: walk.done, index, hunks, message, canMark, canReload, act: walkAction, summaries: state.pendingSummaries || state.summaries };
 }
 
 function revealWalkHunk() {
@@ -1558,13 +1566,13 @@ async function walkAction(action, path) {
   if (action === 'e' && model.canMark) return editor.focus();
   if (action === 'r' && model.canMark) {
     const acknowledged = await reviewActivity(state.project, {
-      kind: 'items', items: session.items, expectedFile: { path: session.path, hash: activeTab().hash },
+      kind: 'items', items: session.items, expectedFile: { path: session.path, hash: activeTab().hash, checkout: state.reviewDiff.checkout },
     });
     if (!acknowledged || session !== walk) return;
     session.done++;
     const remaining = walkFiles();
     const next = files.slice(pos + 1).concat(files.slice(0, pos)).find(file => remaining.includes(file));
-    if (remaining.length && state.panel === 'activity' && state.panelOpen && state.file === session.path)
+    if (!state.queueUnconfirmed && remaining.length && state.panel === 'activity' && state.panelOpen && state.file === session.path)
       return selectWalkFile(next || remaining[0]);
     session.path = '';
     session.items = [];
@@ -1581,7 +1589,7 @@ async function walkAction(action, path) {
     const excerpt = [...removed, ...added].join('\n');
     const context = 'Review · ' + session.path + ' · −' + hunk.oldStart + ',' + hunk.oldLines + ' +' + hunk.newStart + ',' + hunk.newLines
       + '\n' + excerpt.slice(0, 1200) + (excerpt.length > 1200 ? '…' : '');
-    openComposer(line, null, '', { end, context });
+    openComposer(line, null, '', { end, context, checkout: state.reviewDiff.checkout });
     return;
   }
   session.index = Math.max(0, Math.min(model.hunks - 1, session.index + (action === 'ArrowUp' ? -1 : 1)));
@@ -1605,14 +1613,16 @@ async function reviewActivity(project, action) {
     } else {
       const versions = Object.fromEntries(action.items.map(item => [item.id, item.afterHash]));
       const all = action.kind === 'all';
-      const data = await api(all ? '/api/review' : '/api/review/items', {
+      const route = all ? '/api/review' : action.expectedFile ? '/api/review/file' : '/api/review/items';
+      const data = await api(route, {
         method: 'POST',
         body: JSON.stringify({ project, versions, expectedFile: action.expectedFile, eventIds: all ? undefined : Object.keys(versions) }),
       });
       if (project === state.project) {
         state.undoId = (all ? data.checkpoint : data.review).id;
         acknowledged = true;
-        if (action.expectedFile) state.pending = state.pending.filter(item => !Object.hasOwn(versions, item.id) || versions[item.id] !== item.afterHash);
+        // Acknowledging a file does not establish the rest of the queue.
+        if (action.expectedFile) state.queueUnconfirmed = true;
       }
     }
   } catch (error) {
@@ -1634,7 +1644,7 @@ function renderActivity() {
   const { project, file, platform, tree, threads, pending, events, summaries, sessions, counts, undoId, showHistory } = state;
   activityRoot.render({
     project, file, platform, tree, threads, pending, events, summaries, sessions, counts, undoId, showHistory,
-    walk: walkModel(), onStartReview: startWalk,
+    walk: walkModel(), onStartReview: startWalk, queueUnconfirmed: state.queueUnconfirmed,
     collapsed: new Set(collapsedActivity), busy: reviewingProjects.has(project) || !!walk?.loading,
     onFilter(history) { state.showHistory = history; renderActivity(); },
     onToggle(key) {

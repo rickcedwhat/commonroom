@@ -28,6 +28,7 @@ type ActivityProps = SidebarResponses['events'] & {
   undoId?: string;
   busy: boolean;
   walk: Walk | null;
+  queueUnconfirmed: boolean;
   onStartReview: () => void;
   showHistory: boolean;
   collapsed: ReadonlySet<string>;
@@ -162,6 +163,7 @@ function ActivityPanel({ model }: { model: ActivityProps }) {
     pending.set(event.path, items);
   }
   if (model.walk) return <ReviewPanel walk={model.walk} pending={pending} counts={model.counts} busy={model.busy} />;
+  if (model.queueUnconfirmed) return <p role="status">Review saved. Waiting for the latest queue…</p>;
   const threads = new Map(model.threads.map(thread => [thread.id, thread]));
 
   function more(key: string, path?: string, available?: boolean, diff?: () => void) {
