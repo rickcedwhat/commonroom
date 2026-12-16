@@ -34,8 +34,9 @@ export function bulkTargets(tabs, target, mode) {
     canBulkClose(tab));
 }
 
-export function revealActiveTab(strip) {
-  const tab = strip.querySelector('.file-tab.active');
+export function revealActiveTab(strip, { preferFocus = true } = {}) {
+  const focused = preferFocus && strip.querySelector(':focus')?.closest('.file-tab');
+  const tab = focused || strip.querySelector('.file-tab.active');
   if (!tab) return;
   const region = tab.parentElement;
   const offset = tab.offsetLeft - region.scrollLeft;
@@ -120,7 +121,15 @@ export function installTabMenu(strip, { tabs, active, close, changed }) {
   for (const region of strip.querySelectorAll('.tab-region')) resize.observe(region);
   strip.addEventListener('contextmenu', event => show(event, false));
   strip.addEventListener('keydown', event => {
-    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) show(event, true);
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) return show(event, true);
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !event.target.matches('[data-tab]')) return;
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const buttons = [...strip.querySelectorAll('[data-tab]')];
+    const next = buttons.indexOf(event.target) + (event.key === 'ArrowLeft' ? -1 : 1);
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (next + buttons.length) % buttons.length;
+    buttons[index].focus({ preventScroll: true });
+    revealActiveTab(strip);
   });
   menu.onkeydown = event => {
     if (event.key === 'Escape') { dismiss(true); return; }

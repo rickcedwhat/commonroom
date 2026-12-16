@@ -72,7 +72,8 @@ function navigate(event: KeyboardEvent<HTMLDivElement>) {
   const row = event.target as HTMLElement;
   if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || !event.key.startsWith('Arrow')) return;
   const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('summary, [data-file]'))
-    .filter(el => el.getClientRects().length);
+    // Closed details can retain layout rectangles for their hidden children.
+    .filter(el => !el.closest('details:not([open]) > .folder-children'));
   const index = rows.indexOf(row);
   if (index < 0) return;
   event.preventDefault();

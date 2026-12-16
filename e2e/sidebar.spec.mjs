@@ -641,6 +641,10 @@ test.describe('Explorer tree', () => {
     await src.focus();
     await page.keyboard.press('ArrowLeft');
     await expect(file).toBeHidden();
+    await page.keyboard.press('ArrowDown');
+    await expect(tree.locator('[data-file="demo.ts"]')).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(src).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowRight');
     await expect(file).toBeFocused();
@@ -944,4 +948,125 @@ test('reusing a project ID cannot load or approve shortcuts from another checkou
   await expect(links.getByText('First checkout')).toHaveCount(0);
   await links.getByText('Agent access').click();
   await expect(links.getByRole('alert')).toBeVisible();
+});
+
+test('header actions fit long projects, inbox counts and draft recovery at split widths', async ({ page, workspace }) => {
+  const name = 'Workspace with a very long project name for split window layout testing';
+  await page.route('**/api/projects', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.projects.find(p => p.id === 'fixture').name = name;
+    await route.fulfill({ json });
+  });
+  await page.evaluate(() => localStorage.setItem('commonroom-draft:other:split', JSON.stringify({
+    project: 'fixture', path: 'draft-file.ts', time: Date.now(), base: '', content: 'draft',
+  })));
+  await page.reload();
+  await expect(page.locator('#recover')).toBeVisible();
+  const select = page.locator('#project-select');
+  for (const width of [1280, 901, 900, 860, 670, 601, 480, 335]) {
+    await page.setViewportSize({ width, height: 540 });
+    for (const label of ['Threads', 'Needs you 123']) {
+      await page.locator('#question-count').evaluate((el, label) => { el.textContent = label; }, label);
+      const result = await page.locator('.topbar').evaluate(bar => {
+        const bounds = bar.getBoundingClientRect();
+        const controls = [...bar.querySelectorAll('.brand,select,label,button,.local-status,.branch')]
+          .map(el => el.getBoundingClientRect()).filter(r => r.width > 0);
+        return controls.every((r, i) => r.left >= bounds.left && r.right <= bounds.right &&
+          controls.slice(i + 1).every(s => r.right <= s.left || s.right <= r.left || r.bottom <= s.top || s.bottom <= r.top));
+      });
+      expect(result, width + ' ' + label).toBe(true);
+    }
+    expect(await page.locator('#files-toggle').isVisible()).toBe(width <= 900);
+    await select.hover();
+    await expect(page.locator('.project-name')).toHaveText(name);
+    await expect(page.locator('.project-name')).toBeVisible();
+  }
+  await page.mouse.move(0, 0);
+  await page.keyboard.press('Tab');
+  await select.focus();
+  await expect(page.locator('.project-name')).toBeVisible();
+  await select.selectOption('second');
+  await expect(page.locator('.project-name')).toHaveText('second');
+});
+
+test.describe('File tab keyboard navigation', () => {
+  test.use({ seedTree: true });
+  test('arrows cross pinned regions and preserve focus through an autosave', async ({ page, workspace }) => {
+    await page.evaluate(() => localStorage.setItem('commonroom-tabs:fixture', JSON.stringify({
+      paths: ['demo.ts', ...Array.from({ length: 15 }, (_, i) => 'file-' + i + '.ts')], pinned: ['demo.ts'],
+    })));
+    await page.reload();
+    await expect(page.locator('.monaco-editor .view-line').first()).toBeVisible();
+    const first = page.locator('[data-tab="demo.ts"]');
+    const next = page.locator('[data-tab="file-0.ts"]');
+    const last = page.locator('[data-tab="file-14.ts"]');
+    await page.locator('.monaco-editor .view-line').first().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' // test');
+    await expect(first).toHaveAccessibleName(/Unsaved/);
+    await first.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(next).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(last).toBeFocused();
+    await expect(first).not.toHaveAccessibleName(/Unsaved/);
+    await expect(last).toBeFocused();
+    await expect(last).toBeInViewport({ ratio: 0.9 });
+    await expect(first).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('ArrowRight');
+    await expect(first).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await expect(last).toBeFocused();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowRight');
+    await expect(next).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(next).toHaveAttribute('aria-selected', 'true');
+    await expect(page).toHaveURL(/file=file-0.ts/);
+  });
+
+  test('activation reveals the requested tab even if focus moved during loading', async ({ page, workspace }) => {
+    await page.evaluate(() => localStorage.setItem('commonroom-tabs:fixture', JSON.stringify({
+      paths: ['demo.ts', ...Array.from({ length: 15 }, (_, i) => 'file-' + i + '.ts')],
+    })));
+    await page.reload();
+    await expect(page.locator('.monaco-editor .view-line').first()).toBeVisible();
+    await expect(page.locator('#editor .view-line').first()).toContainText('ready');
+    const target = page.locator('[data-tab="file-0.ts"]');
+    const last = page.locator('[data-tab="file-14.ts"]');
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const pattern = /\/api\/file\?.*path=file-0\.ts/;
+    await page.route(pattern, async route => { await gate; await route.continue(); }, { times: 1 });
+    const requested = page.waitForRequest(pattern);
+    try {
+      await target.press('Enter');
+      await requested;
+      await page.keyboard.press('End');
+      await expect(last).toBeFocused();
+      await expect(target).not.toBeInViewport();
+    } finally { release(); }
+    await expect(target).toHaveAttribute('aria-selected', 'true');
+    await expect(target).toBeInViewport({ ratio: 0.9, timeout: 2000 });
+    await expect(page.locator('#editor .monaco-editor')).toHaveClass(/focused/);
+  });
+
+  test('keyboard opens the Explorer menu and leaves rename arrows alone', async ({ page, workspace }) => {
+    const file = page.locator('#file-tree [data-file="demo.ts"]');
+    await file.focus();
+    await page.keyboard.press('Shift+F10');
+    await expect(page.locator('[data-fs-action=rename]')).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(page.locator('[data-fs-action=delete]')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(file).toBeFocused();
+    await page.keyboard.press('Shift+F10');
+    await page.keyboard.press('Enter');
+    const input = page.locator('#explorer-name');
+    await expect(input).toBeFocused();
+    await input.press('Home');
+    await input.press('ArrowRight');
+    expect(await input.evaluate(el => el.selectionStart)).toBe(1);
+  });
 });
