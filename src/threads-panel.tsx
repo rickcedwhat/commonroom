@@ -9,6 +9,7 @@ type Scope = 'all' | 'file';
 type Message = Thread['messages'][number];
 
 interface ComposerDraft {
+  reviewContext?: string;
   key: string;
   focusRequest: number;
   file: string;
@@ -88,6 +89,7 @@ function Composer({ draft, model }: { draft: ComposerDraft; model: ThreadsModel 
       <button className="icon-button" aria-label="Discard comment" title="Discard comment" disabled={model.posting} onClick={model.onDiscard}>×</button>
     </div>
     <div className="field-label">Attach to {draft.file}</div>
+    {draft.reviewContext && <pre className="review-excerpt">{draft.reviewContext}</pre>}
     <div className="anchor-options">{[...options].map(([value, label]) =>
       <label key={value}><input type="radio" name="anchor" value={value} checked={draft.choice === value}
         onChange={() => model.onChoice(value)} /> {label}</label>)}</div>

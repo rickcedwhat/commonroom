@@ -553,7 +553,10 @@ async function api(req, res, url) {
     const activity = await projectActivity(await projectFor(projectId));
     const checkpoint = activity.checkpoint;
     const pending = pendingReviewEvents(activity.events, checkpoint?.id, activity.reviewedIds);
-    return json(res, 200, { checkpoint, pendingCount: pending.length, pending, counts: pendingCounts(projectId, pending) });
+    const ids = new Set(pending.map(item => item.id));
+    const summaries = activity.summaries.filter(summary => summary.eventIds.some(id => ids.has(id)))
+      .map(({ id, title, description, eventIds }) => ({ id, title, description, eventIds: eventIds.filter(id => ids.has(id)) }));
+    return json(res, 200, { checkpoint, pendingCount: pending.length, pending, summaries, counts: pendingCounts(projectId, pending) });
   }
   if (route === '/api/review/diff' && req.method === 'GET') {
     const project = await projectFor(projectId);
@@ -619,7 +622,7 @@ async function api(req, res, url) {
     const activity = await projectActivity(project);
     let prior;
     const visibleIds = new Set(activity.events.map(event => event.id));
-    const result = await store.updateAtomic(state => {
+    const result = await store.updateAtomic(async state => {
       const projectEvents = state.events.filter(event => event.projectId === data.project);
       if (projectEvents.length !== activity.allEventIds.length || projectEvents.some((event, index) => event.id !== activity.allEventIds[index])) fail(409, 'Review queue changed; refresh and try again');
       const pending = pendingReviewEvents(projectEvents.filter(event => visibleIds.has(event.id)), state.checkpoints[data.project]?.id, state.reviewedEvents?.[data.project]);
@@ -630,6 +633,13 @@ async function api(req, res, url) {
       const paths = [...new Set(selected.map(event => event.path).filter(Boolean))];
       for (const relative of paths) {
         if (pending.some(event => event.path === relative && !selectedIds.has(event.id))) fail(409, 'Review the remaining changes in this file together');
+      }
+      if (data.expectedFile) {
+        const { path, hash } = data.expectedFile;
+        if (paths.length !== 1 || paths[0] !== path || typeof hash !== 'string') fail(400, 'Invalid review target.');
+        const content = await historicalText(project, path);
+        if (content === undefined || digest(content) !== hash || state.snapshots[store.key(data.project, path)]?.hash !== hash)
+          fail(409, 'File changed on disk. Review the latest changes.');
       }
       prior = reviewSnapshot(state, data.project, randomUUID());
       const reviewed = (state.reviewedEvents ||= {})[data.project] ||= [];
