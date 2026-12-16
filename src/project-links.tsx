@@ -115,7 +115,17 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
     if (url.hostname === '127.0.0.1') url.hostname = 'localhost';
     return url.href;
   };
-  for (const link of links) rows.set(identity(link.url), link);
+  // Older preferences can contain multiple saved names for one loopback URL.
+  // Prefer the first explicit pin, then the first saved link.
+  const rank = (id: string) => {
+    const index = prefs.pins.indexOf(id);
+    return index < 0 ? Infinity : index;
+  };
+  for (const link of links) {
+    const key = identity(link.url);
+    const existing = rows.get(key);
+    if (!existing || rank(link.id) < rank(existing.id)) rows.set(key, link);
+  }
   function addImported(item: Destination, service?: Service) {
     const key = identity(item.url);
     const existing = rows.get(key);
@@ -128,9 +138,15 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
   const all = [...rows.values()];
   const servers = all.filter(link => link.service);
   const shortcuts = all.filter(link => !link.service);
+  const aliases = new Map(links.map(link => [link.id, rows.get(identity(link.url))!.id]));
+  for (const [key, row] of rows) aliases.set('dashboard:' + key, row.id);
   const pins = raw === null ? servers.slice(0, 2).map(link => link.id) :
-    prefs.pins.filter(id => !snapshot || offline || all.some(link => link.id === id));
-  const pinned = pins.flatMap(id => all.filter(link => link.id === id));
+    [...new Set(prefs.pins.filter(id => !snapshot?.connected || offline || aliases.has(id))
+      .map(id => aliases.get(id) ?? id))];
+  // Missing imports still occupy a slot until the dashboard confirms removal.
+  const slots = pins.map((id, index) => all.find(link => link.id === id) ??
+    { id, name: 'Unavailable shortcut ' + (index + 1), url: '' });
+  const pinned = slots.filter(link => link.url);
   const [full, setFull] = useState(false);
   const [dialog, setDialog] = useState<Dialog>();
   const host = useRef<HTMLDivElement>(null);
@@ -225,8 +241,8 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
           onClick={() => setDialog({ kind: 'edit', link })}><Icon name="edit"/></button>}
         <button title={pinLabel} aria-label={pinLabel} aria-pressed={isPinned} onClick={() => {
           if (isPinned) write({ pins: pins.filter(id => id !== link.id) });
-          else if (pinned.length === 2) setDialog({ kind: 'replace', link });
-          else write({ pins: [...pinned.map(item => item.id), link.id], collapsed: false });
+          else if (pins.length === 2) setDialog({ kind: 'replace', link });
+          else write({ pins: [...pins, link.id], collapsed: false });
         }}><Icon name="pin"/></button>
       </>}
     </div>;
@@ -265,7 +281,7 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
       {!collapsed && (pinned.length ? pinned.map(row) : all.length ?
         <small>Pin links from View all</small> : add)}
     </>}
-    {dialog && <LinkDialog dialog={dialog} pinned={pinned} close={() => setDialog(undefined)}
+    {dialog && <LinkDialog dialog={dialog} pinned={slots} close={() => setDialog(undefined)}
       remove={remove} replace={id => write({ pins: pins.map(pin => pin === id ? dialog.link!.id : pin), collapsed: false })}
       save={link => {
         const duplicate = all.find(item => item.id !== link.id && identity(item.url) === identity(link.url));

@@ -789,3 +789,55 @@ test('late dashboard responses cannot cross projects and offline mode preserves 
   await expect(links.locator('.start-service')).toHaveCount(0);
   await expect(links.getByText('Second docs')).toBeVisible();
 });
+
+test('a pinned saved loopback alias wins over later duplicates and dashboard imports', async ({ page, workspace }) => {
+  const url = 'http://localhost:5173/';
+  const alias = 'http://127.0.0.1:5173/';
+  await page.route('**/api/dashboard?project=fixture', route => route.fulfill({ json: {
+    connected: true, services: [], links: [{ name: 'Imported', url: alias }, { name: 'Online', url: 'https://example.test/' }],
+  } }));
+  await page.evaluate(({ url, alias }) => localStorage.setItem('commonroom-links:fixture', JSON.stringify({
+    links: [{ id: 'first', name: 'My app', url }, { id: 'last', name: 'Other label', url: alias }],
+    pins: ['first'],
+  })), { url, alias });
+  await page.reload();
+  const dock = page.locator('#project-links');
+  await dock.getByText('View all').click();
+  await expect(dock.getByText('Online')).toBeVisible();
+  await expect(dock.locator('a')).toHaveCount(2);
+  await expect(dock.getByLabel('Unpin My app')).toBeVisible();
+  await dock.getByLabel('Back to files').click();
+  await dock.getByRole('button', { name: 'Project links', exact: true }).click();
+  await page.reload();
+  await dock.getByRole('button', { name: 'Project links', exact: true }).click();
+  await expect(dock.locator('a')).toHaveAttribute('href', url);
+  await expect(dock.locator('a')).toContainText('My app');
+});
+
+test('unmatched dashboard projects retain imported pins through a preference write and reconnect', async ({ page, workspace }) => {
+  const url = 'https://docs.example.test/';
+  const pin = 'dashboard:' + url;
+  await page.evaluate(pin => localStorage.setItem('commonroom-links:fixture', JSON.stringify({
+    links: [{ id: 'local', name: 'Local app', url: 'http://localhost:5173/' }], pins: [pin],
+  })), pin);
+  let connected = false;
+  const endpoint = '**/api/dashboard?project=fixture';
+  await page.route(endpoint, route => route.fulfill({ json: {
+    connected, services: [], links: connected ? [{ name: 'Docs', url }] : [],
+  } }));
+  const response = page.waitForResponse(endpoint);
+  await page.reload();
+  await (await response).finished();
+  const dock = page.locator('#project-links');
+  const toggle = dock.getByRole('button', { name: 'Project links', exact: true });
+  await toggle.click();
+  const pins = () => page.evaluate(() => JSON.parse(localStorage.getItem('commonroom-links:fixture')).pins);
+  expect(await pins()).toEqual([pin]);
+  await dock.getByText('View all').click();
+  await dock.getByLabel('Pin Local app').click();
+  expect(await pins()).toEqual([pin, 'local']);
+  connected = true;
+  await page.reload();
+  await expect(dock.locator('a')).toHaveCount(2);
+  await expect(dock.locator('a').first()).toHaveAttribute('href', url);
+});
