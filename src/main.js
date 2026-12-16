@@ -893,14 +893,18 @@ for (const [id, direction] of [['media-zoom-in', 1], ['media-zoom-out', -1]]) {
     updateMediaZoom(tab);
   };
 }
+function focusFile(tab) {
+  // Focus may have moved to another tab while this file was loading.
+  revealActiveTab($('#file-tabs'), { preferFocus: false });
+  if (tab.model) editor.focus(); else $('#media-viewport').focus();
+}
 async function openFile(file, line = null) {
   if (!file) return;
   const requestId = ++state.openRequestId;
   const projectId = state.project;
   if (file === state.file && (activeTab()?.model || activeTab()?.media)) {
-    revealActiveTab($('#file-tabs'));
     if (line && activeTab()?.model) { editor.revealLineInCenter(line); editor.setPosition({ lineNumber: line, column: 1 }); state.lineTarget = line; updateUrl(); }
-    if (activeTab()?.model) editor.focus(); else $('#media-viewport').focus();
+    focusFile(activeTab());
     return;
   }
   clearTimeout(state.saveTimer);
@@ -949,7 +953,7 @@ async function openFile(file, line = null) {
       $('#status-help').textContent = '⌘⌥M to comment';
     }
     persistTabs(); updateUrl(); renderTabs(); renderTree(); renderPanel(); renderDecorations(); refreshReviewDiff();
-    if (tab.model) editor.focus(); else $('#media-viewport').focus();
+    focusFile(tab);
   } catch (error) {
     if (requestId !== state.openRequestId || projectId !== state.project || tab.path !== file) return;
     if (state.tabs.includes(tab) && !tab.model) { state.tabs.splice(state.tabs.indexOf(tab), 1); renderTabs(); persistTabs(); }

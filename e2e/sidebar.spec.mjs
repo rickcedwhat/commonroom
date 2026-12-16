@@ -641,6 +641,10 @@ test.describe('Explorer tree', () => {
     await src.focus();
     await page.keyboard.press('ArrowLeft');
     await expect(file).toBeHidden();
+    await page.keyboard.press('ArrowDown');
+    await expect(tree.locator('[data-file="demo.ts"]')).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(src).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowRight');
     await expect(file).toBeFocused();
@@ -1020,6 +1024,32 @@ test.describe('File tab keyboard navigation', () => {
     await page.keyboard.press('Enter');
     await expect(next).toHaveAttribute('aria-selected', 'true');
     await expect(page).toHaveURL(/file=file-0.ts/);
+  });
+
+  test('activation reveals the requested tab even if focus moved during loading', async ({ page, workspace }) => {
+    await page.evaluate(() => localStorage.setItem('commonroom-tabs:fixture', JSON.stringify({
+      paths: ['demo.ts', ...Array.from({ length: 15 }, (_, i) => 'file-' + i + '.ts')],
+    })));
+    await page.reload();
+    await expect(page.locator('.monaco-editor .view-line').first()).toBeVisible();
+    await expect(page.locator('#editor .view-line').first()).toContainText('ready');
+    const target = page.locator('[data-tab="file-0.ts"]');
+    const last = page.locator('[data-tab="file-14.ts"]');
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const pattern = /\/api\/file\?.*path=file-0\.ts/;
+    await page.route(pattern, async route => { await gate; await route.continue(); }, { times: 1 });
+    const requested = page.waitForRequest(pattern);
+    try {
+      await target.press('Enter');
+      await requested;
+      await page.keyboard.press('End');
+      await expect(last).toBeFocused();
+      await expect(target).not.toBeInViewport();
+    } finally { release(); }
+    await expect(target).toHaveAttribute('aria-selected', 'true');
+    await expect(target).toBeInViewport({ ratio: 0.9, timeout: 2000 });
+    await expect(page.locator('#editor .monaco-editor')).toHaveClass(/focused/);
   });
 
   test('keyboard opens the Explorer menu and leaves rename arrows alone', async ({ page, workspace }) => {

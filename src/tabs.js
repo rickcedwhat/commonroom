@@ -34,8 +34,9 @@ export function bulkTargets(tabs, target, mode) {
     canBulkClose(tab));
 }
 
-export function revealActiveTab(strip) {
-  const tab = strip.querySelector(':focus')?.closest('.file-tab') || strip.querySelector('.file-tab.active');
+export function revealActiveTab(strip, { preferFocus = true } = {}) {
+  const focused = preferFocus && strip.querySelector(':focus')?.closest('.file-tab');
+  const tab = focused || strip.querySelector('.file-tab.active');
   if (!tab) return;
   const region = tab.parentElement;
   const offset = tab.offsetLeft - region.scrollLeft;
