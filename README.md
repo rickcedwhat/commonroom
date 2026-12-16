@@ -42,6 +42,23 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 - Pending agent and Unknown edits shade added lines green in the editor. A red bar at each deletion expands to show the removed text; the shading clears when the project is marked reviewed. Older activity recorded before Commonroom stored review baselines is labeled as unavailable.
 - Consecutive UI saves of the same file form one activity. If the latest activity is immediately undone back to its original content within 10 seconds, it disappears. A comment, review, or agent action between the edit and undo keeps both edits in the trail.
 
+## Keyboard review
+
+Choose **Activity → Start review** when there are pending changes. The list follows the first pending edit for each path. It shows authors, agent summaries and line counts where available. Selecting a file or change never approves it. The editor stays editable, and selecting a hunk expands any removed lines.
+
+| With focus in Review | Action |
+| --- | --- |
+| ← / → | Previous / next file |
+| ↑ / ↓ | Previous / next hunk in this file |
+| E | Focus the editor |
+| C | Start a thread with a preview of the change |
+| R | Mark the selected file reviewed and advance after the server confirms |
+| Esc | Exit review |
+
+In the editor, **⌘⌥Y** on macOS or **Ctrl+Alt+Y** elsewhere returns focus to Review. After commenting, choose Activity to resume. A review comment includes an excerpt of the diff (up to 1,200 characters) in the posted message. Deletion-only comments attach to the nearest surviving line and include the removed text and original line coordinates.
+
+The reviewed count tracks successful file approvals in this session. New work stays pending. **Reload review** selects the latest version if another edit arrived. Files with missing baselines can be inspected and approved in the editor. For missing files and directories, skip to the next path and use the normal Activity controls after exiting. Exit restores the original tab and editor view when available and keeps edited or pinned tabs. **Mark all reviewed** and read-only comparisons remain separate.
+
 ## Shared context
 
 **Context → Current** shows the guidance agents receive. Use **Edit** for a correction, **Replace** for a new decision that supersedes the old one, and **Archive** to retire a note without a replacement. **History** shows all notes, their status, earlier versions, authors, timestamps and links in both directions between replacements. A draft stays in this tab if a second writer changes the note. Compare it with the latest wording before choosing to apply and save it.

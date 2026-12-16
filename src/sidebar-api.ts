@@ -100,6 +100,7 @@ export interface SidebarResponses {
   review: {
     checkpoint: Review | null;
     pending: Edit[];
+    summaries: Pick<Summary, 'id' | 'title' | 'description' | 'eventIds'>[];
     pendingCount: number;
     counts: Record<string, { added: number; removed: number }>;
   };

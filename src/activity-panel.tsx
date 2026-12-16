@@ -1,3 +1,4 @@
+import { ReviewPanel, type Walk } from './review-panel';
 import { Comparison } from './comparison';
 import { Fragment, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -26,6 +27,9 @@ type ActivityProps = SidebarResponses['events'] & {
   counts?: SidebarResponses['review']['counts'];
   undoId?: string;
   busy: boolean;
+  walk: Walk | null;
+  queueUnconfirmed: boolean;
+  onStartReview: () => void;
   showHistory: boolean;
   collapsed: ReadonlySet<string>;
   onFilter: (history: boolean) => void;
@@ -158,6 +162,8 @@ function ActivityPanel({ model }: { model: ActivityProps }) {
     items.push(event);
     pending.set(event.path, items);
   }
+  if (model.walk) return <ReviewPanel walk={model.walk} pending={pending} counts={model.counts} busy={model.busy} />;
+  if (model.queueUnconfirmed) return <p role="status">Review saved. Waiting for the latest queue…</p>;
   const threads = new Map(model.threads.map(thread => [thread.id, thread]));
 
   function more(key: string, path?: string, available?: boolean, diff?: () => void) {
@@ -263,7 +269,8 @@ function ActivityPanel({ model }: { model: ActivityProps }) {
         <button id="undo-review" disabled={model.busy} onClick={() => model.onReview({ kind: 'undo', id: undoId })}>Undo</button>
       </div>}
       {count ? <>
-        <div className="activity-section">Pending review · {count} path{count === 1 ? '' : 's'}
+        <div className="activity-section">
+          <button className="start-review" disabled={model.busy} onClick={model.onStartReview}>Start review · {count}</button>
           <button id="mark-reviewed" disabled={model.busy} onClick={() => model.onReview({ kind: 'all', items: model.pending })}>Mark all reviewed</button>
         </div>
         {list(model.pending, 'review')}

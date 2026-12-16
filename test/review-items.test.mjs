@@ -6,9 +6,21 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { sharingScope } from '../lib/agent-links.mjs';
 import { digest } from '../lib/core.mjs';
+import { reviewBase } from '../lib/state.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('legacy review baselines require a matching checkout and before revision', () => {
+  const state = { reviewBases: { demo: { 'a.ts': 'before' } } };
+  const project = { id: 'demo', checkout: 'local' };
+  const first = { checkout: 'local', revisions: [digest('before')] };
+  assert.equal(reviewBase(state, project, 'a.ts', first), 'before');
+  assert.equal(reviewBase(state, project, 'a.ts', { ...first, checkout: 'other' }), null);
+  assert.equal(reviewBase(state, project, 'a.ts', { ...first, revisions: [digest('other')] }), null);
+  assert.equal(reviewBase(state, project, 'a.ts', undefined), null);
+});
 
 test('file review and merged edits invalidate stale bulk reviews without losing baselines', async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'commonroom-review-items-'));
@@ -19,12 +31,13 @@ test('file review and merged edits invalidate stale bulk reviews without losing 
   const config = path.join(temp, 'projects.json');
   const statePath = path.join(temp, 'state.json');
   await fs.writeFile(config, JSON.stringify({ projects: [{ id: 'review-items', name: 'Review items', directory: project }] }));
+  const checkout = sharingScope({ id: 'review-items' }, await fs.realpath(project));
   const edit = (id, file, before, after) => ({ id, kind: 'edit', projectId: 'review-items', path: file, actor: 'Agent', source: 'agent', beforeHash: digest(before), afterHash: digest(after), changeType: 'edit', startLine: 1, createdAt: new Date().toISOString() });
   await fs.writeFile(statePath, JSON.stringify({
     events: [edit('a1', 'a.ts', 'a0\n', 'a1\n'), edit('a2', 'a.ts', 'a1\n', 'a2\n'), edit('b1', 'b.ts', 'b1\n', 'b2\n'), ...Array.from({ length: 110 }, (_, i) => ({ ...edit(`ui-${i}`, 'filler.txt', '', ''), source: 'ui' }))],
     summaries: [{ id: 'old-summary', projectId: 'review-items', eventIds: ['a1', 'b1'], path: 'a.ts', paths: ['a.ts', 'b.ts'], title: 'Old work', description: 'Two files', actor: 'Agent', createdAt: new Date().toISOString() }],
-    snapshots: { 'review-items:a.ts': { hash: digest('a2\n'), content: 'a2\n' }, 'review-items:b.ts': { hash: digest('b2\n'), content: 'b2\n' } },
-    reviewBases: { 'review-items': { 'a.ts': 'a0\n', 'b.ts': 'b1\n' } },
+    snapshots: { 'review-items:a.ts': { checkout, hash: digest('a2\n'), content: 'a2\n' }, 'review-items:b.ts': { checkout, hash: digest('b2\n'), content: 'b2\n' } },
+    reviewBases: { 'review-items': { 'a.ts': { checkout, content: 'a0\n' }, 'b.ts': { checkout, content: 'b1\n' } } },
     scannedProjects: { 'review-items': true }, seenPaths: { 'review-items': { 'a.ts': 'seen', 'b.ts': 'seen' } },
   }));
   const port = await new Promise((resolve, reject) => { const server = net.createServer(); server.once('error', reject); server.listen(0, '127.0.0.1', () => { const value = server.address().port; server.close(() => resolve(value)); }); });
@@ -40,6 +53,21 @@ test('file review and merged edits invalidate stale bulk reviews without losing 
     }
     assert.ok(ready, 'server started');
     const snapshot = pending => ({ versions: Object.fromEntries(pending.map(e => [e.id, e.afterHash])) });
+    // Same project ID and identical live text must not carry an earlier checkout's removed text.
+    const other = path.join(temp, 'replacement');
+    await fs.mkdir(other);
+    await fs.writeFile(path.join(other, 'a.ts'), 'a2\n');
+    const register = directory => fs.writeFile(config, JSON.stringify({ projects: [{ id: 'review-items', directory }] }));
+    const fileDiff = async () => (await fetch(base + '/api/review/diff?project=review-items&path=a.ts')).json();
+    const source = await fileDiff();
+    assert.deepEqual(source.hunks[0].removed, ['a0']);
+    await register(other);
+    assert.equal((await fileDiff()).available, false);
+    assert.deepEqual((await fileDiff()).hunks, []);
+    assert.equal((await post('/api/review/threads', { path: 'a.ts', reviewCheckout: source.checkout,
+      text: 'Removed a0', anchor: { line: 1, kind: 'line', revision: source.currentHash } })).status, 409);
+    assert.deepEqual((await get('/api/agent/context')).openThreads, []);
+    await register(project);
     const initial = snapshot((await get('/api/review')).pending);
     assert.deepEqual((await get('/api/review')).counts['a.ts'], { added: 1, removed: 1 });
     assert.equal((await post('/api/reveal', { path: 'a.ts' })).status, 403);

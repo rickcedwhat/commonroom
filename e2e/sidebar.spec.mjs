@@ -1,16 +1,18 @@
 import { test as base, expect } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sharingScope } from '../lib/agent-links.mjs';
 import { createInterface } from 'node:readline';
 
 const test = base.extend({
   seedActivity: [false, { option: true }],
+  seedReview: [false, { option: true }],
   seedTree: [false, { option: true }],
   seedInbox: [false, { option: true }],
-  workspace: async ({ page, seedActivity, seedInbox, seedTree }, use) => {
+  workspace: async ({ page, seedActivity, seedInbox, seedTree, seedReview }, use) => {
     const temp = await mkdtemp(join(tmpdir(), 'commonroom-browser-'));
     const directory = join(temp, 'project');
     const config = join(temp, 'projects.json');
@@ -68,7 +70,12 @@ const test = base.extend({
           anchor: { ...thread.anchor, uncertain: true, snippet: 'const old = true;' },
           messages: [{ id: 'question', source: 'agent', author: 'Codex', text: 'Use this name?', createdAt }] });
       }
-      await writeFile(state, JSON.stringify({ events, summaries, threads }));
+      const reviewBases = {};
+      if (seedReview) {
+        await writeFile(join(directory, path), 'const ready = true;\nrun();\nfinish();\n');
+        reviewBases.fixture = { [path]: { checkout: sharingScope({ id: projectId }, await realpath(directory)), content: 'const ready = false;\nrun();\nobsolete();\nfinish();\n' }, 'other.ts': null };
+      }
+      await writeFile(state, JSON.stringify({ events, summaries, threads, reviewBases }));
       child = spawn(process.execPath, ['server.mjs'], {
         env: { ...process.env, NODE_ENV: 'production', PORT: '0',
           LOCAL_DEV_DASHBOARD_CONFIG: config, LOCAL_DEV_DASHBOARD_PORT: '0', COMMONROOM_STATE_PATH: state },
@@ -1223,4 +1230,157 @@ test('open Context History refreshes when only archived notes change between pol
   expect(archived.ok()).toBe(true);
   await expect(page.locator('.context-card')).toContainText('Archived by');
   await expect(page.getByRole('button', { name: 'Current · 0' })).toBeVisible();
+});
+
+test.describe('Keyboard review', () => {
+  test.use({ seedActivity: true, seedReview: true });
+  for (const scheme of ['light', 'dark']) test('reviews an editable queue and comments on deletions in ' + scheme, async ({ page, workspace }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    const writes = [];
+    page.on('request', req => {
+      if (req.method() === 'POST' && req.url().endsWith('/api/review/file')) writes.push(req.postDataJSON());
+    });
+    const panel = page.locator('.review-walk');
+    await page.locator('.start-review').click();
+    await expect(panel).toBeFocused();
+    await expect(panel).toContainText('Hunk 1 of 2');
+    await expect(panel.locator('[aria-current=true]')).toContainText('Prepare files');
+    await page.keyboard.press('ArrowDown');
+    await expect(panel).toContainText('Hunk 2 of 2');
+    await expect(page.locator('.walk-removed pre')).toHaveText('obsolete();');
+    await expect(page.locator('.walk-removed pre')).toBeInViewport();
+    await page.keyboard.press('c');
+    await expect(page.locator('.review-excerpt')).toContainText('- obsolete();');
+    await page.locator('#comment-input').fill('Why remove this?');
+    const posted = page.waitForResponse(r => r.url().endsWith('/api/review/threads') && r.request().method() === 'POST');
+    await page.locator('#post-comment').click();
+    const thread = (await (await posted).json()).thread;
+    expect(thread.messages[0].text).toContain('obsolete();');
+    expect(thread.anchor.line).toBe(3);
+    await page.getByRole('tab', { name: 'Activity' }).click();
+    await expect(panel).toBeFocused();
+    await expect(panel).toContainText('Hunk 2 of 2');
+    await page.keyboard.press('ArrowRight');
+    await expect(panel).toContainText('Earlier diff unavailable');
+    await page.keyboard.press('ArrowLeft');
+    await expect(panel).toContainText('Hunk 1 of 2');
+    await page.keyboard.press('e');
+    await page.keyboard.press('End');
+    await page.keyboard.type(' // r c');
+    await expect(page.locator('#editor .view-line').first()).toContainText('r c');
+    await expect(panel.getByLabel('Mark file reviewed')).toBeEnabled();
+    expect(writes).toHaveLength(0);
+    await page.keyboard.press('ControlOrMeta+Alt+y');
+    await expect(panel).toBeFocused();
+    await page.keyboard.press('r');
+    await expect(panel).toContainText('1 reviewed · 1 pending');
+    await expect(panel).toContainText('Earlier diff unavailable');
+    await page.keyboard.press('r');
+    await expect(panel).toContainText('No pending changes');
+    expect(writes).toHaveLength(2);
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(page).toHaveURL(/file=demo.ts/);
+    await expect(page.locator('[data-tab="other.ts"]')).toHaveCount(0);
+    await expect(page.locator('#editor .view-line').first()).toContainText('r c');
+  });
+
+  test('retargeting a deletion question keeps the excerpt and uses the new selection', async ({ page, workspace }) => {
+    await page.locator('.start-review').click();
+    await expect(page.locator('.review-walk')).toContainText('Hunk 1 of 2');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('c');
+    await page.locator('#comment-input').fill('Still needed?');
+    await page.locator('#editor .view-line').first().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' // amended');
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.getByText('Use current selection').click();
+    await expect(page.locator('.review-excerpt')).toContainText('obsolete();');
+    await expect(page.locator('#comment-input')).toHaveValue('Still needed?');
+    const posted = page.waitForResponse('**/api/review/threads');
+    await page.locator('#post-comment').click();
+    const { thread } = await (await posted).json();
+    expect(thread.anchor.line).toBe(1);
+    expect(thread.anchor.endLine).toBe(2);
+    expect(thread.messages[0].text).toContain('- obsolete();');
+  });
+
+  test('a server rollback cannot turn a verified review into an unchecked approval', async ({ page, workspace }) => {
+    await page.locator('.start-review').click();
+    const panel = page.locator('.review-walk');
+    await expect(panel).toContainText('Hunk 1 of 2');
+    const writes = [];
+    await page.route('**/api/review/*', async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      writes.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ status: 404, json: { error: 'Unknown route' } });
+    });
+    await page.keyboard.press('r');
+    await expect(page.getByText('Unknown route')).toBeVisible();
+    expect(writes).toEqual(['/api/review/file']);
+    await expect(panel).toContainText('0 reviewed · 2 pending');
+  });
+
+  test('approval followed by a failed refresh cannot claim the queue is empty', async ({ page, workspace }) => {
+    await page.locator('.start-review').click();
+    const panel = page.locator('.review-walk');
+    await expect(panel).toContainText('Hunk 1 of 2');
+    await page.keyboard.press('r');
+    await expect(panel).toContainText('Earlier diff unavailable');
+    await page.route('**/api/review?project=fixture', route => route.abort());
+    await page.keyboard.press('r');
+    await expect(panel).toContainText('Waiting for the latest queue');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#panel-content')).toContainText('Waiting for the latest queue');
+    await page.unroute('**/api/review?project=fixture');
+    await expect(page.locator('.activity-list')).toContainText('You’re caught up.');
+  });
+
+  test('missing files are explicit and navigation never approves them', async ({ page, workspace }) => {
+    await rm(join(workspace.directory, 'other.ts'));
+    await page.locator('.start-review').click();
+    const panel = page.locator('.review-walk');
+    await expect(panel).toContainText('Hunk 1 of 2');
+    await page.keyboard.press('ArrowRight');
+    await expect(panel).toContainText('File missing or unavailable');
+    await expect(panel.getByLabel('Mark file reviewed')).toBeDisabled();
+    await page.keyboard.press('ArrowLeft');
+    await expect(panel).toContainText('Hunk 1 of 2');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#activity-pending')).toContainText('2');
+  });
+
+  test('a file changed before acknowledgement stays pending and the review does not advance', async ({ page, workspace }) => {
+    await page.locator('.start-review').click();
+    const panel = page.locator('.review-walk');
+    await expect(panel).toContainText('Hunk 1 of 2');
+    await page.route('**/api/review/file', async route => {
+      await writeFile(join(workspace.directory, 'demo.ts'), 'changed on disk');
+      await route.continue();
+    });
+    const denied = page.waitForResponse('**/api/review/file');
+    await page.keyboard.press('r');
+    expect((await denied).status()).toBe(409);
+    await expect(panel).toContainText('0 reviewed · 2 pending');
+    await expect(panel.locator('[aria-current=true]')).toContainText('demo.ts');
+  });
+
+  test('polling preserves the hunk and new changes require another look', async ({ page, workspace }) => {
+    await page.locator('.start-review').click();
+    const panel = page.locator('.review-walk');
+    await expect(panel).toContainText('Hunk 1 of 2');
+    await page.keyboard.press('ArrowDown');
+    await workspace();
+    await page.waitForResponse('**/api/review?project=fixture');
+    await expect(panel).toContainText('Hunk 2 of 2');
+    await writeFile(join(workspace.directory, 'demo.ts'), 'another change');
+    await expect(panel).toContainText('New changes arrived');
+    await expect(panel.getByLabel('Mark file reviewed')).toBeDisabled();
+    await panel.getByText('Reload review').click();
+    await expect(panel).toContainText('Hunk 1 of 1');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#activity-pending')).toContainText('2');
+  });
 });

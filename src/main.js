@@ -38,7 +38,7 @@ const state = {
   file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], sessions: [], contextNotes: [], historyRevision: null,
   panel: 'activity', panelOpen: true, threadFilter: 'open', threadsScope: 'all', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
-  reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
+  queueUnconfirmed: false, reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
 };
 const collapsedActivity = new Set();
 const $ = selector => document.querySelector(selector);
@@ -435,7 +435,11 @@ function renderThreads() {
       anchor.text = text;
       renderThreads();
     },
-    onRetarget() { if (anchor) openComposer(null, anchor.thread, anchor.text); },
+    onRetarget() {
+      if (!anchor) return;
+      const review = anchor.reviewContext ? { context: anchor.reviewContext, checkout: anchor.reviewCheckout } : null;
+      openComposer(null, anchor.thread, anchor.text, review);
+    },
     async onDiscard() {
       if (!anchor || state.anchor !== anchor || submitting.has(anchor.key)) return;
       const draft = draftsByTarget.get(anchor.key);
@@ -649,12 +653,14 @@ async function refreshSide(renderExplorer = true, treeChanged = false) {
   const { threads, events, review, context } = await readSidebar(projectId, api);
   if (projectId !== state.project || request !== sideRequest) return;
   const signature = JSON.stringify([projectId, threads, events, review, context]);
-  if (!renderExplorer && !treeChanged && signature === state.sideSignature) {
+  if (!state.queueUnconfirmed && !renderExplorer && !treeChanged && signature === state.sideSignature) {
     refreshReviewDiff();
     return;
   }
+  state.queueUnconfirmed = false;
   state.sideSignature = signature;
   state.counts = review.counts;
+  state.pendingSummaries = review.summaries;
   if (state.undoId !== events.events[0]?.id) state.undoId = null;
   const missing = state.activeThread || state.anchor?.thread;
   if (missing && state.threads.some(t => t.id === missing) && !threads.threads.some(t => t.id === missing)) {
@@ -788,6 +794,12 @@ function renderReviewDecorations() {
   $('#editor').classList.remove('review-pending');
   const diff = !stale ? diffForFile : null;
   const markers = [];
+  const selected = walk?.path === state.file && diff?.available ? diff.hunks[walk.index] : null;
+  if (selected && model) {
+    const start = Math.min(selected.newStart, model.getLineCount());
+    const end = Math.min(start + Math.max(0, selected.newLines - 1), model.getLineCount());
+    markers.push({ range: new monaco.Range(start, 1, end, 1), options: { isWholeLine: true, className: 'walk-target' } });
+  }
   if (diff?.available && model) {
     for (const hunk of diff.hunks) {
       if (!hunk.newLines) continue;
@@ -809,7 +821,7 @@ function renderReviewDecorations() {
       if (!hunk.removed.length) continue;
       const key = String(hunk.oldStart);
       const expanded = reviewExpanded.has(key);
-      const node = document.createElement('div'); node.className = 'review-removed-zone';
+      const node = document.createElement('div'); node.className = selected === hunk ? 'review-removed-zone walk-removed' : 'review-removed-zone';
       const button = document.createElement('button'); button.type = 'button'; button.className = 'review-removed-toggle';
       const attribution = diff.includesUiEdits ? `${diff.actors.join(', ')} + Cedrick` : diff.actors.join(', ');
       button.dataset.reviewKey = key;
@@ -839,6 +851,9 @@ function renderReviewDecorations() {
   });
   $('#review-status').textContent = !diff ? '' : !diff.available ? 'Earlier diff unavailable' : diff.hunks.length ? `${diff.hunks.length} review ${diff.hunks.length === 1 ? 'change' : 'changes'}` : '';
 }
+function reviewKey(tab, pending) {
+  return JSON.stringify([state.project, tab.path, tab.hash, pending.map(event => [event.id, event.actor, event.afterHash])]);
+}
 async function refreshReviewDiff() {
   const tab = activeTab(), model = editor.getModel();
   const pending = state.pending.filter(event => event.path === state.file);
@@ -846,14 +861,31 @@ async function refreshReviewDiff() {
     state.reviewRequestId++; state.reviewDiff = null; state.reviewDiffKey = ''; reviewExpanded.clear(); renderReviewDecorations(); return;
   }
   if (model.getValue() !== tab.savedContent) return;
-  const key = `${state.project}:${tab.path}:${tab.hash}:${pending.map(event => `${event.id}:${event.actor}`).join('|')}`;
+  const key = reviewKey(tab, pending);
   if (key === state.reviewDiffKey) return;
   const requestId = ++state.reviewRequestId, projectId = state.project;
   try {
     const diff = await api(`/api/review/diff?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(tab.path)}`);
-    if (requestId !== state.reviewRequestId || state.project !== projectId || activeTab() !== tab || editor.getModel() !== model || model.getValue() !== tab.savedContent || diff.currentHash !== tab.hash) return;
+    if (requestId !== state.reviewRequestId || state.project !== projectId || activeTab() !== tab || editor.getModel() !== model || model.getValue() !== tab.savedContent) return;
+    if (diff.currentHash !== tab.hash) {
+      if (walk?.path === tab.path) {
+        walk.error = 'File changed on disk. Waiting for the latest version.';
+        renderActivity();
+      }
+      return;
+    }
     state.reviewDiff = diff; state.reviewDiffKey = key; renderReviewDecorations();
-  } catch { /* The file may have changed between the tree poll and this request. */ }
+    if (walk?.path === tab.path) {
+      walk.error = '';
+      revealWalkHunk();
+      renderActivity();
+    }
+  } catch {
+    if (walk?.path === tab.path && requestId === state.reviewRequestId) {
+      walk.error = 'Diff unavailable. Check the file and try again.';
+      renderActivity();
+    }
+  }
 }
 function updateMediaZoom(tab = activeTab()) {
   if (!tab?.media || tab !== activeTab()) return;
@@ -914,13 +946,13 @@ function focusFile(tab) {
   revealActiveTab($('#file-tabs'), { preferFocus: false });
   if (tab.model) editor.focus(); else $('#media-viewport').focus();
 }
-async function openFile(file, line = null) {
+async function openFile(file, line = null, preserveFocus = false) {
   if (!file) return;
   const requestId = ++state.openRequestId;
   const projectId = state.project;
   if (file === state.file && (activeTab()?.model || activeTab()?.media)) {
     if (line && activeTab()?.model) { editor.revealLineInCenter(line); editor.setPosition({ lineNumber: line, column: 1 }); state.lineTarget = line; updateUrl(); }
-    focusFile(activeTab());
+    if (!preserveFocus) focusFile(activeTab());
     return;
   }
   clearTimeout(state.saveTimer);
@@ -969,7 +1001,7 @@ async function openFile(file, line = null) {
       $('#status-help').textContent = '⌘⌥M to comment';
     }
     persistTabs(); updateUrl(); renderTabs(); renderTree(); renderPanel(); renderDecorations(); refreshReviewDiff();
-    focusFile(tab);
+    if (!preserveFocus) focusFile(tab);
   } catch (error) {
     if (requestId !== state.openRequestId || projectId !== state.project || tab.path !== file) return;
     if (state.tabs.includes(tab) && !tab.model) { state.tabs.splice(state.tabs.indexOf(tab), 1); renderTabs(); persistTabs(); }
@@ -1020,7 +1052,7 @@ function scheduleSave() {
   const tab = activeTab();
   state.saveTimer = setTimeout(() => { if (tab === activeTab()) void saveFile(); }, 650);
 }
-editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { captureDraft(activeTab()); activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []); renderReviewDecorations(); scheduleSave(); } });
+editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { captureDraft(activeTab()); activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []); renderReviewDecorations(); scheduleSave(); if (walk) renderActivity(); } });
 editor.onDidChangeCursorPosition(e => { $('#cursor-position').textContent = `Line ${e.position.lineNumber}, Column ${e.position.column}`; const tab = activeTab(); if (tab) tab.position = e.position; });
 async function openThread(thread) {
   if (thread.projectId !== state.project) return;
@@ -1038,11 +1070,11 @@ async function openThread(thread) {
   updateUrl();
 }
 let composerFocusRequest = 0;
-function openComposer(line = null, thread = null, text = '') {
+function openComposer(line = null, thread = null, text = '', review = null) {
   if (!state.file || !activeTab()?.model) return notice('Open a text file and select a target first.', 'error');
   const selection = editor.getSelection();
   const start = line || selection.startLineNumber;
-  const end = line || selection.endLineNumber;
+  const end = review?.end || line || selection.endLineNumber;
   const content = editor.getValue();
   const symbols = [];
   const lines = content.split('\n');
@@ -1050,14 +1082,14 @@ function openComposer(line = null, thread = null, text = '') {
     const name = lines[i]?.match(/\b(?:function|class|const|let|interface|type)\s+([\w$]+)/)?.[1];
     if (name && !symbols.includes(name)) symbols.push(name);
   }
-  const key = draftKey('comment', state.file, start, end);
+  const key = review ? draftKey('review-comment', state.file, start, end, review.checkout, review.context) : draftKey('comment', state.file, start, end);
   if (text && !thread && state.anchor?.key !== key) {
     if (draftsByTarget.get(key)?.['comment-input']) return notice('There is already a draft at that selection.', 'error');
     draftsByTarget.clear(state.anchor.key, draftsByTarget.get(state.anchor.key));
     draftsByTarget.set(key, { 'comment-input': text });
   }
   if (!thread) text = draftsByTarget.get(key)?.['comment-input'] ?? text;
-  state.anchor = { key, focusRequest: ++composerFocusRequest, file: state.file, content, line: start, endLine: end, symbols, choice: end > start ? 'range' : 'line', thread, text };
+  state.anchor = { key, reviewContext: review?.context, reviewCheckout: review?.checkout, focusRequest: ++composerFocusRequest, file: state.file, content, line: start, endLine: end, symbols, choice: end > start ? 'range' : 'line', thread, text };
   state.activeThread = null;
   state.threadFilter = 'open';
   showPanel('threads');
@@ -1075,8 +1107,9 @@ async function submitAnchor() {
     if (draft.content !== state.savedContent || editor.getValue() !== draft.content) throw new Error('Code changed. Select the target again.');
     const [kind, symbol] = draft.choice.split(':');
     const anchor = { line: draft.line, endLine: draft.endLine, kind, symbol, revision: state.hash };
-    const route = draft.thread ? '/api/threads/' + draft.thread + '/reattach' : '/api/threads';
-    const { thread } = await api(route, { method: 'POST', body: JSON.stringify({ project: state.project, path: draft.file, text, anchor }) });
+    const message = draft.reviewContext ? text + '\n\n' + draft.reviewContext : text;
+    const route = draft.thread ? '/api/threads/' + draft.thread + '/reattach' : draft.reviewContext ? '/api/review/threads' : '/api/threads';
+    const { thread } = await api(route, { method: 'POST', body: JSON.stringify({ project: state.project, path: draft.file, text: message, anchor, reviewCheckout: draft.reviewCheckout }) });
     if (!draft.thread && !draftsByTarget.clear(draft.key, submitted)) { await refreshSide(); return; }
     if (state.anchor !== draft) {
       if (state.anchor?.key === draft.key && !draft.thread && !draftsByTarget.get(draft.key)) state.anchor.text = '';
@@ -1094,6 +1127,13 @@ async function submitAnchor() {
   }
 }
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyM, () => openComposer());
+const reviewMode = editor.createContextKey('commonroomReview', false);
+editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyY, () => {
+  if (walk) {
+    showPanel('activity');
+    $('.review-walk')?.focus();
+  }
+}, 'commonroomReview');
 function cycleTab(direction) {
   const index = state.tabs.findIndex(tab => tab.path === state.file);
   if (index < 0 || state.tabs.length < 2) return;
@@ -1166,7 +1206,9 @@ $('#project-select').onchange = async e => {
   updateProjectName();
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
+  walk = null; reviewMode.reset();
   state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
+  state.queueUnconfirmed = false;
   state.tree = []; state.events = []; state.pending = []; state.summaries = []; state.sessions = []; state.counts = {};
   state.contextNotes = []; state.historyRevision = null; state.sideSignature = null; state.activeThread = null;
   renderQuestionsCount(); renderPanel();
@@ -1367,11 +1409,201 @@ async function copyAgentSetup() {
   try { await navigator.clipboard.writeText(instructions); notice('Agent instructions copied.'); } catch { notice('Could not copy instructions.', 'error'); }
 }
 
+// The walk owns a selection, never the review queue. Keep the event versions
+// selected by the user separate from newer versions delivered by polling.
+let walk = null;
+function walkFiles() {
+  return [...new Set(state.pending.map(item => item.path))];
+}
+function walkItems(path) {
+  return state.pending.filter(item => item.path === path);
+}
+function versionsOf(items) {
+  return JSON.stringify(items.map(item => [item.id, item.afterHash]));
+}
+function startWalk() {
+  if (walk || !state.pending.length) return;
+  walk = {
+    project: state.project, original: activeTab(), view: editor.saveViewState(), line: state.lineTarget,
+    views: new Map(state.tabs.map(tab => [tab, { viewState: tab.viewState, position: tab.position }])),
+    expanded: [...reviewExpanded], scroll: $('.activity-list')?.scrollTop || 0,
+    opened: new Set(), done: 0, path: '', items: [], index: 0,
+  };
+  reviewMode.set(true);
+  void selectWalkFile(walkFiles()[0]);
+}
+async function exitWalk() {
+  const prior = walk;
+  walk = null; reviewMode.reset();
+  renderActivity();
+  if (prior.original && state.tabs.includes(prior.original)) await openFile(prior.original.path);
+  if (!prior.original && prior.opened.has(activeTab()) && !activeTab().pinned &&
+      activeTab().model?.getVersionId() === activeTab().walkVersion) {
+    // Clean review tabs will be removed below. Restore an initially empty editor.
+    editor.setModel(null);
+    state.file = ''; state.savedContent = ''; state.hash = ''; state.lineTarget = null;
+    state.reviewDiff = null; state.reviewDiffKey = ''; state.reviewRequestId++;
+    $('#editor').classList.add('hidden'); $('#empty-editor').classList.remove('hidden');
+    $('#save-state').textContent = ''; $('#language-label').textContent = 'Text';
+    $('#cursor-position').textContent = '';
+    updateUrl();
+  }
+  if (walk || state.project !== prior.project) return;
+  if (prior.original && prior.original === activeTab()) {
+    reviewExpanded.clear();
+    for (const key of prior.expanded) reviewExpanded.add(key);
+    renderReviewDecorations();
+    if (prior.view && prior.original.model) editor.restoreViewState(prior.view);
+    state.lineTarget = prior.line;
+    updateUrl();
+  } else renderReviewDecorations();
+  for (const [tab, view] of prior.views) {
+    if (tab !== activeTab() && state.tabs.includes(tab)) Object.assign(tab, view);
+  }
+  for (const tab of prior.opened) {
+    if (tab === activeTab() || tab.pinned || tab.writing || tab.conflict || !state.tabs.includes(tab)) continue;
+    if (!tab.model || tab.model.getValue() !== tab.savedContent || tab.model.getVersionId() !== tab.walkVersion) continue;
+    state.tabs.splice(state.tabs.indexOf(tab), 1);
+    tab.model.dispose();
+  }
+  renderTabs(); renderTree(); persistTabs();
+  requestAnimationFrame(() => {
+    if (walk || state.project !== prior.project) return;
+    const list = $('.activity-list');
+    if (list) list.scrollTop = prior.scroll;
+    ($('.start-review') || list)?.focus({ preventScroll: true });
+  });
+}
+
+async function selectWalkFile(path) {
+  const session = walk;
+  if (!session || !path || session.loading) return;
+  const items = walkItems(path);
+  const existed = state.tabs.some(tab => tab.path === path);
+  const current = state.file === path && activeTab()?.model;
+  const ticket = {};
+  Object.assign(session, { path, items, ticket, index: 0, reveal: true, error: '', loading: true });
+  renderActivity();
+  const directory = items.some(item => item.changeType === 'directory' || item.entryType === 'directory');
+  if (!directory) await openFile(path, null, true);
+  if (walk !== session || session.ticket !== ticket) return;
+  session.loading = false;
+  const tab = activeTab();
+  if (directory || state.file !== path || !tab?.model) {
+    session.error = directory ? 'Directory change. No text diff.' : 'File missing or unavailable.';
+  } else {
+    if (!existed) {
+      session.opened.add(tab);
+      tab.walkVersion = tab.model.getVersionId();
+    }
+    if (current) refreshReviewDiff();
+    revealWalkHunk();
+  }
+  renderActivity();
+}
+
+function walkModel() {
+  if (!walk) return null;
+  const { path, index, items } = walk;
+  const tab = activeTab();
+  const current = walkItems(path);
+  let message = '', canReload = false, canMark = false, hunks = 0;
+  if (walk.loading) message = 'Opening file…';
+  else if (!current.length) message = 'Select a pending file to continue.';
+  else if (versionsOf(items) !== versionsOf(current)) {
+    message = 'New changes arrived. Review the latest version.';
+    canReload = true;
+  } else if (walk.error) {
+    message = walk.error;
+    canReload = true;
+  } else if (state.file !== path || !tab?.model) {
+    message = 'Return to the selected file to continue.';
+    canReload = true;
+  } else if (tab.conflict || tab.model.getValue() !== tab.savedContent) {
+    message = tab.conflict ? 'Resolve the file conflict before review.' : 'Waiting for your edits to save…';
+  } else if (!state.reviewDiff || state.reviewDiffKey !== reviewKey(tab, current)) {
+    message = 'Loading changes…';
+  } else if (!state.reviewDiff.checkout) {
+    message = 'This server cannot verify file reviews. Update Commonroom.';
+  } else {
+    canMark = true;
+    hunks = state.reviewDiff.hunks.length;
+    if (!state.reviewDiff.available) message = 'Earlier diff unavailable. Inspect the current file before reviewing.';
+    else if (!hunks) message = 'No remaining text differences.';
+    else if (state.reviewDiff.includesUiEdits) message = 'Includes your saved edits.';
+  }
+  return { path, unconfirmed: state.queueUnconfirmed, done: walk.done, index, hunks, message, canMark, canReload, act: walkAction, summaries: state.pendingSummaries || state.summaries };
+}
+
+function revealWalkHunk() {
+  if (!walk || walk.path !== state.file || !state.reviewDiff || !walkModel()?.hunks) return;
+  const hunks = state.reviewDiff.hunks;
+  walk.index = Math.min(walk.index, hunks.length - 1);
+  if (!walk.reveal) return;
+  walk.reveal = false;
+  const hunk = hunks[walk.index];
+  reviewExpanded.clear();
+  if (hunk.removed.length) reviewExpanded.add(String(hunk.oldStart));
+  renderReviewDecorations();
+  const line = Math.min(hunk.newStart, editor.getModel().getLineCount());
+  editor.setPosition({ lineNumber: line, column: 1 });
+  const zone = reviewZoneEntries.find(entry => entry.key === String(hunk.oldStart));
+  const top = editor.getTopForLineNumber(line);
+  const removed = zone && hunk.newStart === line ? zone.expandedHeight : 0;
+  editor.setScrollTop(Math.max(0, top - removed - 48));
+}
+
+async function walkAction(action, path) {
+  const session = walk;
+  if (!session || session.loading || reviewingProjects.has(state.project)) return;
+  const files = walkFiles(), pos = files.indexOf(session.path);
+  const controls = $('.review-walk');
+  controls?.focus({ preventScroll: true });
+  if (action === 'Escape') return exitWalk();
+  if (action === 'select' && files.includes(path)) return selectWalkFile(path);
+  if (action === 'ArrowLeft' || action === 'ArrowRight') return selectWalkFile(files[pos + (action === 'ArrowLeft' ? -1 : 1)]);
+  const model = walkModel();
+  if (action === 'e' && model.canMark) return editor.focus();
+  if (action === 'r' && model.canMark) {
+    const acknowledged = await reviewActivity(state.project, {
+      kind: 'items', items: session.items, expectedFile: { path: session.path, hash: activeTab().hash, checkout: state.reviewDiff.checkout },
+    });
+    if (!acknowledged || session !== walk) return;
+    session.done++;
+    const remaining = walkFiles();
+    const next = files.slice(pos + 1).concat(files.slice(0, pos)).find(file => remaining.includes(file));
+    if (!state.queueUnconfirmed && remaining.length && state.panel === 'activity' && state.panelOpen && state.file === session.path)
+      return selectWalkFile(next || remaining[0]);
+    session.path = '';
+    session.items = [];
+    renderActivity();
+    return;
+  }
+  if (!model.hunks) return;
+  if (action === 'c') {
+    const hunk = state.reviewDiff.hunks[session.index];
+    const line = Math.min(hunk.newStart, editor.getModel().getLineCount());
+    const end = Math.min(line + Math.max(hunk.newLines - 1, 0), editor.getModel().getLineCount());
+    const removed = hunk.removed.map(text => '- ' + text);
+    const added = editor.getValue().split('\n').slice(hunk.newStart - 1, hunk.newStart - 1 + hunk.newLines).map(text => '+ ' + text);
+    const excerpt = [...removed, ...added].join('\n');
+    const context = 'Review · ' + session.path + ' · −' + hunk.oldStart + ',' + hunk.oldLines + ' +' + hunk.newStart + ',' + hunk.newLines
+      + '\n' + excerpt.slice(0, 1200) + (excerpt.length > 1200 ? '…' : '');
+    openComposer(line, null, '', { end, context, checkout: state.reviewDiff.checkout });
+    return;
+  }
+  session.index = Math.max(0, Math.min(model.hunks - 1, session.index + (action === 'ArrowUp' ? -1 : 1)));
+  session.reveal = true;
+  revealWalkHunk();
+  renderActivity();
+}
+
 const reviewingProjects = new Set();
 let activityRoot = null;
 
 async function reviewActivity(project, action) {
   if (state.project !== project || reviewingProjects.has(project)) return;
+  let acknowledged = false;
   reviewingProjects.add(project);
   renderActivity();
   try {
@@ -1381,11 +1613,17 @@ async function reviewActivity(project, action) {
     } else {
       const versions = Object.fromEntries(action.items.map(item => [item.id, item.afterHash]));
       const all = action.kind === 'all';
-      const data = await api(all ? '/api/review' : '/api/review/items', {
+      const route = all ? '/api/review' : action.expectedFile ? '/api/review/file' : '/api/review/items';
+      const data = await api(route, {
         method: 'POST',
-        body: JSON.stringify({ project, versions, eventIds: all ? undefined : Object.keys(versions) }),
+        body: JSON.stringify({ project, versions, expectedFile: action.expectedFile, eventIds: all ? undefined : Object.keys(versions) }),
       });
-      if (project === state.project) state.undoId = (all ? data.checkpoint : data.review).id;
+      if (project === state.project) {
+        state.undoId = (all ? data.checkpoint : data.review).id;
+        acknowledged = true;
+        // Acknowledging a file does not establish the rest of the queue.
+        if (action.expectedFile) state.queueUnconfirmed = true;
+      }
     }
   } catch (error) {
     if (project === state.project) notice(error.message, 'error');
@@ -1398,6 +1636,7 @@ async function reviewActivity(project, action) {
     reviewingProjects.delete(project);
     if (project === state.project) renderActivity();
   }
+  return acknowledged;
 }
 
 function renderActivity() {
@@ -1405,7 +1644,8 @@ function renderActivity() {
   const { project, file, platform, tree, threads, pending, events, summaries, sessions, counts, undoId, showHistory } = state;
   activityRoot.render({
     project, file, platform, tree, threads, pending, events, summaries, sessions, counts, undoId, showHistory,
-    collapsed: new Set(collapsedActivity), busy: reviewingProjects.has(project),
+    walk: walkModel(), onStartReview: startWalk, queueUnconfirmed: state.queueUnconfirmed,
+    collapsed: new Set(collapsedActivity), busy: reviewingProjects.has(project) || !!walk?.loading,
     onFilter(history) { state.showHistory = history; renderActivity(); },
     onToggle(key) {
       if (collapsedActivity.has(key)) collapsedActivity.delete(key);

@@ -1,0 +1,32 @@
+.activity-section .start-review { font-weight:600; white-space:nowrap }
+.review-walk { display:flex; flex-direction:column; min-height:0; height:100%; font-size:12px; overflow:auto }
+.review-walk:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
+.review-walk header,.review-walk .walk-controls div,.review-walk nav small { display:flex; justify-content:space-between; align-items:center; gap:4px }
+.review-walk header,.walk-status,.walk-controls,.review-walk footer,.walk-message,.review-walk p { padding:8px 12px }
+.review-walk header { font-size:13px; border-bottom:1px solid var(--border) }
+.review-walk button {
+  font:inherit; color:inherit; background:var(--surface); padding:6px 8px; border:1px solid var(--border);
+  border-radius:6px; cursor:pointer; min-width:0; overflow-wrap:anywhere;
+}
+.review-walk button:disabled { opacity:.5; cursor:default }
+.review-walk button:enabled:hover { background:var(--accent-soft); color:var(--accent) }
+.review-walk kbd { font:inherit; opacity:.8; margin-left:3px }
+.walk-status progress { display:block; width:100%; height:5px; accent-color:var(--green); margin-top:6px }
+.walk-controls { padding-top:0; display:grid; gap:4px }
+.walk-controls button { font-size:15px; padding:3px 10px }
+.walk-message,.review-walk small,.walk-status { color:var(--muted); font-size:11px; line-height:1.5 }
+.walk-message { background:var(--surface-alt); overflow-wrap:anywhere }
+.walk-message button { margin:4px }
+.review-walk nav { overflow:auto; flex:1 0 70px; padding:6px; border-block:1px solid var(--border) }
+.review-walk nav button { width:100%; text-align:left; padding:9px; border-color:transparent; background:transparent }
+.review-walk nav button[aria-current=true] { background:var(--accent-soft); color:var(--accent); border-color:var(--accent) }
+.review-walk nav small { margin-top:3px; flex-wrap:wrap }
+.review-walk nav span { color:var(--green) }
+.review-walk nav b { color:light-dark(#af3333,#ff9999); font-weight:400 }
+.review-walk footer { display:grid; gap:6px }
+.review-walk footer button[aria-keyshortcuts=r]:enabled { color:var(--surface); background:var(--accent); border-color:var(--accent) }
+.review-excerpt { white-space:pre-wrap; overflow-wrap:anywhere; max-height:110px; overflow:auto; font-size:11px; background:var(--surface-alt); padding:8px }
+.monaco-editor .walk-target { box-shadow:inset 3px 0 var(--accent) }
+.review-removed-zone.walk-removed { outline:2px solid var(--accent); outline-offset:-2px }
+.review-walk footer > div { display:flex; flex-wrap:wrap; gap:5px }
+.review-walk footer > div button { flex:1 0 auto; font-size:11px }

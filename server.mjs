@@ -15,7 +15,7 @@ import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { digest, changedLines, recordEdit, pendingReviewEvents } from './lib/core.mjs';
-import { StateStore } from './lib/state.mjs';
+import { StateStore, reviewBase, scopedBase } from './lib/state.mjs';
 import { lineDiff } from './lib/line-diff.mjs';
 import { readLimitedBytes } from './lib/media.mjs';
 import { ignoredPaths } from './lib/git-ignore.mjs';
@@ -235,9 +235,11 @@ const countsCache = new Map();
 function pendingCounts(project, pending) {
   const counts = Object.create(null);
   const next = new Map();
-  for (const relative of new Set(pending.map(item => item.path))) {
-    const base = store.state.reviewBases[project]?.[relative];
-    const key = store.key(project, relative);
+  const first = new Map();
+  for (const item of pending) if (!first.has(item.path)) first.set(item.path, item);
+  for (const [relative, event] of first) {
+    const base = reviewBase(store.state, project, relative, event);
+    const key = store.key(project.id, relative);
     const current = store.state.snapshots[key]?.content;
     if (typeof base !== 'string' || typeof current !== 'string') continue;
     const prior = countsCache.get(key);
@@ -550,10 +552,14 @@ async function api(req, res, url) {
     return json(res, 200, { sessions, events: activity.events.slice(-100).reverse(), summaries: activity.summaries.slice(-30) });
   }
   if (route === '/api/review' && req.method === 'GET') {
-    const activity = await projectActivity(await projectFor(projectId));
+    const project = await projectFor(projectId);
+    const activity = await projectActivity(project);
     const checkpoint = activity.checkpoint;
     const pending = pendingReviewEvents(activity.events, checkpoint?.id, activity.reviewedIds);
-    return json(res, 200, { checkpoint, pendingCount: pending.length, pending, counts: pendingCounts(projectId, pending) });
+    const ids = new Set(pending.map(item => item.id));
+    const summaries = activity.summaries.filter(summary => summary.eventIds.some(id => ids.has(id)))
+      .map(({ id, title, description, eventIds }) => ({ id, title, description, eventIds: eventIds.filter(id => ids.has(id)) }));
+    return json(res, 200, { checkpoint, pendingCount: pending.length, pending, summaries, counts: pendingCounts(project, pending) });
   }
   if (route === '/api/review/diff' && req.method === 'GET') {
     const project = await projectFor(projectId);
@@ -563,12 +569,12 @@ async function api(req, res, url) {
     const activity = await projectActivity(project);
     const events = activity.events;
     const pending = pendingReviewEvents(events, activity.checkpoint?.id, activity.reviewedIds).filter(event => event.path === relative);
-    const base = store.state.reviewBases?.[projectId]?.[relative];
+    const base = reviewBase(store.state, project, relative, pending[0]);
     const actors = [...new Set(pending.map(event => event.actor))];
     const firstPendingIndex = events.findIndex(event => event.id === pending[0]?.id);
     const includesUiEdits = firstPendingIndex >= 0 && events.slice(firstPendingIndex + 1).some(event => event.kind === 'edit' && event.path === relative && event.source === 'ui');
     const hunks = pending.length && typeof base === 'string' ? lineDiff(base, content) : [];
-    return json(res, 200, { path: relative, currentHash, available: pending.length === 0 || hunks !== null && typeof base === 'string', actors, includesUiEdits, hunks: hunks || [] });
+    return json(res, 200, { path: relative, currentHash, checkout: project.checkout, available: pending.length === 0 || hunks !== null && typeof base === 'string', actors, includesUiEdits, hunks: hunks || [] });
   }
   if (route === '/api/review/undo' && req.method === 'POST') {
     const { project, id } = await body(req);
@@ -612,14 +618,15 @@ async function api(req, res, url) {
     lastReviews.set(projectId, prior);
     return json(res, 201, { checkpoint });
   }
-  if (route === '/api/review/items' && req.method === 'POST') {
+  // A distinct route prevents rollback servers from ignoring the disk guard.
+  if (['/api/review/items', '/api/review/file'].includes(route) && req.method === 'POST') {
     const data = await body(req); const project = await projectFor(data.project);
     if (!Array.isArray(data.eventIds) || !data.eventIds.length || data.eventIds.length > 10_000 || data.eventIds.some(id => typeof id !== 'string') || new Set(data.eventIds).size !== data.eventIds.length) fail(400, 'Valid event IDs required');
     if (!data.versions || typeof data.versions !== 'object' || Array.isArray(data.versions) || data.eventIds.some(id => typeof data.versions[id] !== 'string')) fail(400, 'Event versions required');
     const activity = await projectActivity(project);
     let prior;
     const visibleIds = new Set(activity.events.map(event => event.id));
-    const result = await store.updateAtomic(state => {
+    const result = await store.updateAtomic(async state => {
       const projectEvents = state.events.filter(event => event.projectId === data.project);
       if (projectEvents.length !== activity.allEventIds.length || projectEvents.some((event, index) => event.id !== activity.allEventIds[index])) fail(409, 'Review queue changed; refresh and try again');
       const pending = pendingReviewEvents(projectEvents.filter(event => visibleIds.has(event.id)), state.checkpoints[data.project]?.id, state.reviewedEvents?.[data.project]);
@@ -631,12 +638,21 @@ async function api(req, res, url) {
       for (const relative of paths) {
         if (pending.some(event => event.path === relative && !selectedIds.has(event.id))) fail(409, 'Review the remaining changes in this file together');
       }
+      if (route === '/api/review/file' && data.expectedFile?.checkout !== project.checkout)
+        fail(409, 'Review checkout changed. Reload Commonroom.');
+      if (data.expectedFile) {
+        const { path, hash } = data.expectedFile;
+        if (paths.length !== 1 || paths[0] !== path || typeof hash !== 'string') fail(400, 'Invalid review target.');
+        const content = await historicalText(project, path);
+        if (content === undefined || digest(content) !== hash || state.snapshots[store.key(data.project, path)]?.hash !== hash)
+          fail(409, 'File changed on disk. Review the latest changes.');
+      }
       prior = reviewSnapshot(state, data.project, randomUUID());
       const reviewed = (state.reviewedEvents ||= {})[data.project] ||= [];
       reviewed.push(...data.eventIds);
       for (const relative of paths) {
         const snapshot = state.snapshots[store.key(data.project, relative)];
-        if (snapshot?.content !== undefined) ((state.reviewBases ||= {})[data.project] ||= {})[relative] = snapshot.content;
+        if (snapshot?.content !== undefined) ((state.reviewBases ||= {})[data.project] ||= {})[relative] = scopedBase(snapshot.content, snapshot.checkout);
         else delete state.reviewBases?.[data.project]?.[relative];
       }
       const review = { id: prior.id, projectId: data.project, kind: 'review', actor: 'Cedrick', eventIds: data.eventIds, createdAt: new Date().toISOString() };
@@ -662,7 +678,7 @@ async function api(req, res, url) {
     const result = await store.updateAtomic(state => changeContext(state, project, data, contextAction?.[1], contextAction?.[2]));
     return json(res, contextAction ? 200 : 201, result);
   }
-  if (['/api/threads', '/api/agent/threads'].includes(route) && req.method === 'POST') {
+  if (['/api/threads', '/api/agent/threads', '/api/review/threads'].includes(route) && req.method === 'POST') {
     const data = await body(req);
     const agentRequest = route === '/api/agent/threads';
     function sessionFor(state) {
@@ -672,6 +688,8 @@ async function api(req, res, url) {
       return session;
     }
     const project = await projectFor(sessionFor(store.state)?.projectId ?? data.project);
+    if (route === '/api/review/threads' && data.reviewCheckout !== project.checkout)
+      fail(409, 'Review checkout changed. Open the file in its original project.');
     if (agentRequest && !data.anchor?.revision) fail(400, 'Read the file and supply its revision');
     if (typeof data.path !== 'string' || !data.path || data.path.split('/').includes('.') ||
         typeof data.text !== 'string' || !data.text.trim() || data.text.length > 10_000) fail(400, 'A file and comment are required');
@@ -824,7 +842,7 @@ async function api(req, res, url) {
           const previous = state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)];
           if (!previous || previous.hash !== afterHash) {
             const unknownBase = !previous && (!state.scannedProjects?.[project.id] || state.seenPaths?.[project.id]?.[data.path] === 'baseline');
-            if (afterHash !== 'directory') store.captureReviewBase(state, project.id, data.path, !previous && state.seenPaths?.[project.id]?.[data.path] === 'pending-create');
+            if (afterHash !== 'directory') store.captureReviewBase(state, project.id, data.path, !previous && state.seenPaths?.[project.id]?.[data.path] === 'pending-create', project.checkout);
             recordText(state, { checkout: project.checkout, projectId: project.id, path: data.path, actor: session.agent, source: 'agent', sessionId: session.id, beforeHash: previous?.hash || null, afterHash, changeType: afterHash === 'directory' ? 'directory' : previous || unknownBase ? 'edit' : 'create', ...(afterHash !== 'directory' && (previous?.content !== undefined || !previous) ? changedLines(previous?.content || '', fileContent) : {}) }, previous?.checkout === project.checkout ? previous.content : undefined, fileContent);
             if (afterHash !== 'directory' && !pendingReviewEvents(state.events.filter(event => event.projectId === project.id), state.checkpoints[project.id]?.id, state.reviewedEvents?.[project.id]).some(event => event.path === data.path)) delete state.reviewBases[project.id][data.path];
           }
