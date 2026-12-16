@@ -67,6 +67,29 @@ test('Git-ignored generated output stays out of Explorer, Activity, and review',
     assert.ok(activity.events.some(item => item.path === 'new.ts' && item.actor === 'Unknown'));
     assert.ok(!activity.events.some(item => item.path?.startsWith('test-results/')));
     assert.ok(activity.events.some(item => item.id === 'reused-file'));
+
+    const created = activity.events.find(e => e.path === 'new.ts');
+    const diff = () => fetch(base + '/api/comparison?project=ignore-test&mode=edit&id=' + created.id);
+    assert.equal((await (await diff()).json()).files[0].after, 'export const ready = true;\n');
+    const moved = await fetch(base + '/api/fs', { method: 'POST', body: JSON.stringify({
+      project: 'ignore-test', action: 'rename', path: 'new.ts', newPath: 'public.ts',
+    }) });
+    assert.equal(moved.status, 200);
+    await fs.writeFile(path.join(project, '.gitignore'), 'new.ts\n');
+    assert.equal((await diff()).status, 404);
+    await fs.writeFile(path.join(project, '.gitignore'), '');
+    assert.equal((await diff()).status, 200);
+    const other = path.join(temp, 'other');
+    await fs.mkdir(other);
+    await fs.writeFile(path.join(other, 'public.ts'), 'different checkout');
+    await fs.writeFile(config, JSON.stringify({ projects: [{ id: 'ignore-test', directory: other }] }));
+    assert.equal((await diff()).status, 404);
+    await get('/api/tree');
+    assert.equal((await diff()).status, 404);
+    const latest = (await get('/api/events')).events.find(e => e.path === 'public.ts');
+    const result = await (await fetch(base + '/api/comparison?project=ignore-test&mode=edit&id=' + latest.id)).json();
+    assert.ok(result.files[0].reason);
+    assert.equal(result.files[0].before, undefined);
   } finally {
     child.kill();
     await fs.rm(temp, { recursive: true, force: true });

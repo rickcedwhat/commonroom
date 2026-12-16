@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { ignoredPaths } from '../lib/git-ignore.mjs';
 import { StateStore } from '../lib/state.mjs';
 import { historicalFile, retain, recordText } from '../lib/history.mjs';
 import { activityComparison, gitComparison, choices } from '../lib/comparisons.mjs';
@@ -105,4 +106,50 @@ test('Git comparisons handle roots, both merge parents, renames and a dirty work
   ]);
   await assert.rejects(compare('branch', 'refs/heads/gone'));
   assert.equal(status(), before);
+
+  git('rm', '-qf', 'other');
+  await write('other', 'two\nextra\n');
+  const replacements = async () => (await compare('branch', 'refs/heads/main')).files.filter(f => f.path === 'other');
+  const changed = await replacements();
+  assert.deepEqual(changed.map(f => [f.change, f.before, f.after, f.added, f.removed]), [
+    ['edit', 'two\n', 'two\nextra\n', 1, 0],
+  ]);
+  await write('other', 'two\n');
+  assert.deepEqual(await replacements(), []);
+  await rm(join(dir, 'other'));
+  assert.equal((await replacements())[0].change, 'delete');
+  await write('.gitignore', 'other\nold\n');
+  assert.deepEqual(await replacements(), []);
+  assert.deepEqual((await compare('commit', root)).files, []);
+  assert.deepEqual((await compare('commit', merge, main)).files, []);
+});
+
+test('lifecycle markers never coalesce, and inconsistent legacy endpoints are unavailable', async t => {
+  const store = new StateStore(join(await temp(t), 'state.json'));
+  const state = store.state;
+  const edit = { projectId: 'p', path: 'file', actor: 'Cedrick', source: 'ui' };
+  recordText(state, { ...edit, changeType: 'rename', beforeHash: 'old', afterHash: 'file' }, 'one', 'one');
+  recordText(state, { ...edit, changeType: 'delete', beforeHash: 'file', afterHash: null }, 'one');
+  recordText(state, { ...edit, changeType: 'restore', beforeHash: null, afterHash: 'file' }, undefined, 'two');
+  const [rename, deletion, restore] = state.events;
+  assert.deepEqual(state.events.map(e => e.changeType), ['rename', 'delete', 'restore']);
+  assert.equal(historicalFile(state, deletion).after, '');
+  assert.equal(historicalFile(state, restore).after, 'two');
+  const broken = historicalFile(state, { ...rename, afterHash: null });
+  assert.equal(broken.path, 'file');
+  assert.ok(broken.reason);
+  const merged = { ...deletion, afterHash: 'file', revisions: [deletion.revisions[0], restore.revisions[1]] };
+  assert.equal(historicalFile(state, merged).after, 'two');
+  await store.userEdit('p', 'file', 'two', 'three');
+  const stale = { ...state.events.at(-1), afterHash: 'a'.repeat(64) };
+  assert.match(historicalFile(state, stale).reason, /inconsistent/);
+  assert.equal(historicalFile(state, stale).after, undefined);
+});
+
+test('strict exclusions distinguish a non-Git project from a failed Git check', async t => {
+  const dir = await temp(t);
+  const options = { strict: true, allowNonGit: true };
+  assert.deepEqual(await ignoredPaths(dir, ['a'], options), new Set());
+  await writeFile(join(dir, '.git'), 'invalid git pointer');
+  await assert.rejects(ignoredPaths(dir, ['a'], options), /exclusions/);
 });
