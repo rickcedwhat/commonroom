@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
-import { AgentLinks, revokeIfShared } from './agent-links';
+import { AgentLinks, invalidateLink, withCurrentLinks } from './agent-links';
 import { confirmAction } from './confirm.js';
 import { useDashboard, type Destination, type Service } from './dashboard';
 
@@ -107,14 +107,15 @@ function LinkDialog({ dialog, pinned, close, save, replace, remove }: {
   </dialog>;
 }
 
-function ProjectLinks({ project, report }: { project: string; report: (text: string) => void }) {
-  const key = 'commonroom-links:' + project;
+function ProjectLinks({ project, scope, report }: { project: string; scope: string; report: (text: string) => void }) {
+  const key = 'commonroom-checkout-links:' + scope;
   const [raw, setRaw] = useState(() => {
     try { return localStorage.getItem(key); } catch { return null; }
   });
+  const source = { project, scope, key, raw };
   const prefs = read(raw);
   const { links, collapsed } = prefs;
-  const { snapshot, busy, failure, start, offline } = useDashboard(project);
+  const { snapshot, busy, failure, start, offline } = useDashboard(project, scope);
   // Imported destinations are read-only. Keep the user's label and edit controls on duplicates.
   const rows = new Map<string, Row>();
   const identity = (href: string) => {
@@ -220,8 +221,10 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
   async function remove(link: Link) {
     if (await confirmAction({ title: 'Remove project link?', path: link.name, quote: link.url,
       detail: 'This removes the shortcut from this project in this browser.', action: 'Remove link' })) {
-      await revokeIfShared(project, link.id);
-      write({ links: links.filter(item => item.id !== link.id), pins: pins.filter(id => id !== link.id) }, back.current);
+      await withCurrentLinks(source, async () => {
+        await invalidateLink(source, link.id);
+        write({ links: links.filter(item => item.id !== link.id), pins: pins.filter(id => id !== link.id) }, back.current);
+      });
     }
   }
 
@@ -291,7 +294,7 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
       {!collapsed && (pinned.length ? pinned.map(row) : all.length ?
         <small>Pin links from View all</small> : add)}
     </>}
-    {access && <AgentLinks project={project} links={shortcuts} services={offline ? [] : snapshot?.services ?? []} close={() => setAccess(false)}/>}
+    {access && <AgentLinks source={source} links={shortcuts} services={offline ? [] : snapshot?.services ?? []} close={() => setAccess(false)}/>}
     {dialog && <LinkDialog dialog={dialog} pinned={slots} close={() => setDialog(undefined)}
       remove={remove} replace={id => write({ pins: pins.map(pin => pin === id ? dialog.link!.id : pin), collapsed: false })}
       save={async link => {
@@ -299,9 +302,14 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
         if (duplicate && !duplicate.imported) return 'This link is already saved.';
         const nextPins = [...new Set(pins.map(id => id === duplicate?.id ? link.id : id))];
         if (!dialog.link && nextPins.length < 2 && !nextPins.includes(link.id)) nextPins.push(link.id);
-        if (dialog.link) await revokeIfShared(project, link.id);
-        write({ links: dialog.link ? links.map(item => item.id === link.id ? link : item) : [...links, link],
+        const previous = dialog.link;
+        const commit = () => write({ links: previous ? links.map(item => item.id === link.id ? link : item) : [...links, link],
           pins: nextPins, collapsed: false }, viewAll.current);
+        if (!previous) { commit(); return; }
+        await withCurrentLinks(source, async () => {
+          await invalidateLink(source, previous.id);
+          commit();
+        });
       }}/>}
   </div>;
 }
@@ -309,9 +317,24 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
 export function mountProjectLinks(container: HTMLElement, report: (message: string) => void) {
   const root = createRoot(container);
   let mounted: string | undefined;
-  return (project: string) => {
-    if (project === mounted) return;
-    mounted = project;
-    flushSync(() => root.render(<ProjectLinks key={project} project={project} report={report}/>));
+  return (project: string, scope?: string) => {
+    if (scope === mounted) return;
+    mounted = scope;
+    flushSync(() => root.render(null));
+    if (!scope) return;
+    // Adopt pre-scope browser preferences once, never copy them to a reassigned project ID.
+    void navigator.locks.request('commonroom-links:' + project, () => {
+      if (mounted !== scope) return;
+      try {
+        const legacy = 'commonroom-links:' + project;
+        const key = 'commonroom-checkout-links:' + scope;
+        const raw = localStorage.getItem(legacy);
+        if (raw !== null && localStorage.getItem(key) === null) {
+          localStorage.setItem(key, raw);
+          localStorage.removeItem(legacy);
+        }
+      } catch { report('Could not load saved links in this browser.'); }
+      root.render(<ProjectLinks key={scope} project={project} scope={scope} report={report}/>);
+    });
   };
 }

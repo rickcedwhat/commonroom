@@ -4,10 +4,21 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 type Link = { id: string; name: string; url: string };
 type Snapshot = { revision: string; links: Link[] };
 
-async function sharing(project: string, change?: object): Promise<Snapshot> {
+export type LinkScope = { project: string; scope: string; key: string; raw: string | null };
+
+// Hold the same lock through server verification and the local preference commit.
+export function withCurrentLinks<T>(source: LinkScope, run: () => Promise<T>) {
+  return navigator.locks.request(source.key, { signal: AbortSignal.timeout(6000) }, async () => {
+    if (localStorage.getItem(source.key) !== source.raw) throw new Error('Links changed. Reopen and try again.');
+    return run();
+  });
+}
+
+async function sharing({ project, scope }: LinkScope, change?: object): Promise<Snapshot> {
   const response = await fetch('/api/link-sharing?' + new URLSearchParams({ project }), {
+    signal: AbortSignal.timeout(4000),
     method: change ? 'POST' : 'GET',
-    headers: { 'Content-Type': 'application/json', 'X-Commonroom': 'link-sharing' },
+    headers: { 'Content-Type': 'application/json', 'X-Commonroom': 'link-sharing', 'X-Link-Scope': scope },
     body: change ? JSON.stringify(change) : undefined,
   });
   if (!response.ok) throw new Error(response.status === 409 ?
@@ -16,11 +27,9 @@ async function sharing(project: string, change?: object): Promise<Snapshot> {
 }
 
 // Never transfer a previous approval to an edited destination.
-export async function revokeIfShared(project: string, id: string) {
-  const snapshot = await sharing(project);
-  if (snapshot.links.some(link => link.id === id)) {
-    await sharing(project, { action: 'revoke', id, revision: snapshot.revision });
-  }
+export async function invalidateLink(source: LinkScope, id: string) {
+  const snapshot = await sharing(source);
+  await sharing(source, { action: 'revoke', id, revision: snapshot.revision });
 }
 
 function preview({ id, name, url }: Link) {
@@ -30,8 +39,8 @@ function preview({ id, name, url }: Link) {
   return { id, name, url: safe.href };
 }
 
-export function AgentLinks({ project, links, services, close }: {
-  project: string; links: Link[]; services: Service[]; close: () => void;
+export function AgentLinks({ source, links, services, close }: {
+  source: LinkScope; links: Link[]; services: Service[]; close: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -44,10 +53,10 @@ export function AgentLinks({ project, links, services, close }: {
   }, []);
   useEffect(() => {
     let active = true;
-    sharing(project).then(data => { if (active) setSnapshot(data); })
+    sharing(source).then(data => { if (active) setSnapshot(data); })
       .catch(() => { if (active) setError('Could not load shared links. Reopen to retry.'); });
     return () => { active = false; };
-  }, [project]);
+  }, [source.scope]);
 
   async function change(link: Link, shared: boolean) {
     if (!snapshot || busy) return;
@@ -55,7 +64,7 @@ export function AgentLinks({ project, links, services, close }: {
     setError('');
     try {
       const change = shared ? { action: 'revoke', id: link.id } : { action: 'share', ...preview(link) };
-      setSnapshot(await sharing(project, { ...change, revision: snapshot.revision }));
+      setSnapshot(await withCurrentLinks(source, () => sharing(source, { ...change, revision: snapshot.revision })));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update sharing.');
     } finally { setBusy(false); }

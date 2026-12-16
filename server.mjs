@@ -320,7 +320,14 @@ async function checkedAnchor(project, data) {
 
 async function api(req, res, url) {
   const route = url.pathname;
-  if (route === '/api/projects' && req.method === 'GET') return json(res, 200, { projects: await projects(), platform: process.platform });
+  if (route === '/api/projects' && req.method === 'GET') {
+    const catalog = await projects();
+    for (const project of catalog) {
+      const checkout = await fs.realpath(project.directory).catch(() => null);
+      if (checkout) project.linkScope = sharingScope(project, checkout);
+    }
+    return json(res, 200, { projects: catalog, platform: process.platform });
+  }
   if (route === '/api/agent/links' && req.method === 'GET') {
     const project = await projectFor(url.searchParams.get('project'));
     return json(res, 200, await agentLinks(store, project, req.socket.localPort));
@@ -328,21 +335,28 @@ async function api(req, res, url) {
   if (route === '/api/link-sharing' && ['GET', 'POST'].includes(req.method)) {
     if (req.headers['x-commonroom'] !== 'link-sharing' ||
         (req.method === 'POST' && req.headers.origin !== 'http://' + req.headers.host)) fail(403, 'Use Commonroom to manage link sharing');
+    const change = req.method === 'POST' ? await body(req) : null;
     const project = await projectFor(url.searchParams.get('project'));
-    const scope = await sharingScope(project);
-    if (req.method === 'POST') return json(res, 200, await changeSharing(store, scope, await body(req)));
+    const scope = sharingScope(project, await fs.realpath(project.directory));
+    if (req.headers['x-link-scope'] !== scope) fail(409, 'Project changed. Reload Commonroom.');
+    if (req.method === 'POST') return json(res, 200, await changeSharing(store, scope, change));
     await store.queue;
     return json(res, 200, sharingSnapshot(store.state, scope));
   }
   if (route === '/api/dashboard' && req.method === 'GET') {
     const project = await projectFor(url.searchParams.get('project'));
-    return json(res, 200, await dashboardFor(project, req.socket.localPort));
+    const checkout = await fs.realpath(project.directory);
+    if (req.headers['x-link-scope'] && req.headers['x-link-scope'] !== sharingScope(project, checkout)) fail(409, 'Project changed. Reload Commonroom.');
+    return json(res, 200, await dashboardFor(project, req.socket.localPort, checkout));
   }
   if (route === '/api/dashboard/start' && req.method === 'POST') {
     if (req.headers.origin !== 'http://' + req.headers.host || req.headers['x-commonroom'] !== 'start') fail(403, 'Use Commonroom to start services');
     const data = await body(req);
     if (typeof data?.project !== 'string') fail(400, 'Invalid project');
-    return json(res, 202, await startService(await projectFor(data.project), req.socket.localPort, data));
+    const project = await projectFor(data.project);
+    const checkout = await fs.realpath(project.directory);
+    if (req.headers['x-link-scope'] && req.headers['x-link-scope'] !== sharingScope(project, checkout)) fail(409, 'Project changed. Reload Commonroom.');
+    return json(res, 202, await startService(project, req.socket.localPort, data, checkout));
   }
   if (route === '/api/reveal' && req.method === 'POST') {
     if (req.headers.origin !== 'http://' + req.headers.host || req.headers['x-commonroom'] !== 'reveal') fail(403, 'Use Commonroom to reveal files');

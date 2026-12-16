@@ -369,7 +369,7 @@ function renderTree() {
     pending: new Set(state.pending.map(event => event.path).filter(Boolean)),
     toggle(path, open) { setFolders([path], open); renderTree(); },
   });
-  drawLinks(state.project);
+  drawLinks(state.project, state.projects.find(p => p.id === state.project)?.linkScope);
   $('#collapse-folders').disabled = !$('#file-tree [data-folder]');
   const projectName = state.projects.find(p => p.id === state.project)?.name || state.project;
   $('#tree-project').textContent = projectName;
