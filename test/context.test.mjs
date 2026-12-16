@@ -63,3 +63,12 @@ test('ownership, revisions, sessions and size limits are checked before changing
   assert.throws(() => changeContext(state, project, { ...input, sessionId: 'bad' }, note.id, 'edit'), { status: 403 });
   assert.deepEqual(state, initial);
 });
+
+test('a checkout-scoped legacy note uses the same revision for reading, writing and history', () => {
+  const stored = { ...content, id: 'legacy', author: 'Helper', checkout: project.checkout };
+  const state = { contexts: { demo: [stored] }, sessions: [], events: [] };
+  const [note] = readContext(state, project).notes;
+  assert.equal(note.checkout, undefined);
+  changeContext(state, project, { ...content, revision: note.revision, text: 'Updated' }, note.id, 'edit');
+  assert.deepEqual(readContext(state, project, true).notes[0].history, [note]);
+});

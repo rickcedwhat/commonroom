@@ -8,6 +8,7 @@ type Draft = { title: string; text: string; target?: ContextNote; action?: Actio
 type Model = {
   project: string;
   notes: ContextNote[];
+  historyRevision: string | null;
   draft: Draft;
   busy: boolean;
   change: (draft: Draft) => void;
@@ -30,7 +31,6 @@ function History({ model, focus }: { model: Model; focus: string }) {
   const [notes, setNotes] = useState<ContextNote[]>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
-  const signature = JSON.stringify(model.notes.map(note => [note.id, note.revision]));
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let live = true;
@@ -39,7 +39,7 @@ function History({ model, focus }: { model: Model; focus: string }) {
       if (live) setNotes(result.notes.slice().reverse());
     }).catch(error => { if (live) setError(error.message); });
     return () => { live = false; };
-  }, [signature, retry]);
+  }, [model.historyRevision, retry]);
   function jump(id: string) {
     const card = Array.from(list.current?.querySelectorAll('article') || []).find(el => el.dataset.note === id);
     card?.focus({ preventScroll: true });

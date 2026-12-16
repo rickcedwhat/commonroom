@@ -35,7 +35,7 @@ const storageGet = key => { try { return localStorage.getItem(key); } catch (err
 const storageSet = (key, value) => { try { localStorage.setItem(key, value); } catch (error) { console.warn('Commonroom storage write failed', error); } };
 const state = {
   project: qs.get('project') || storageGet('commonroom-project'),
-  file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], sessions: [], contextNotes: [],
+  file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], sessions: [], contextNotes: [], historyRevision: null,
   panel: 'activity', panelOpen: true, threadFilter: 'open', threadsScope: 'all', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
   reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
@@ -559,7 +559,7 @@ function renderContext() {
   const drafts = contextDrafts.get(project);
   const redraw = () => { if (state.project === project) renderContext(); };
   contextRoot.render({
-    project, notes, draft: drafts.edit || drafts.create, busy: submitting.has(key),
+    project, notes, historyRevision: state.historyRevision, draft: drafts.edit || drafts.create, busy: submitting.has(key),
     loadHistory: () => api('/api/context?history=1&project=' + encodeURIComponent(project)),
     change(next) {
       if (next.target) drafts.edit = next;
@@ -584,7 +584,9 @@ function renderContext() {
       } catch (error) {
         if (project === state.project) notice(error.message, 'error');
       } finally {
-        if (project === state.project) await refreshSide().catch(() => notice('Context refresh failed.', 'error'));
+        if (project === state.project) await refreshSide().catch(() => {
+          if (project === state.project) notice('Context refresh failed.', 'error');
+        });
         submitting.delete(key);
         redraw();
       }
@@ -662,6 +664,7 @@ async function refreshSide(renderExplorer = true, treeChanged = false) {
     notice('This thread is no longer available.');
   }
   state.threads = threads.threads; state.events = events.events; state.summaries = events.summaries || []; state.sessions = events.sessions || []; state.contextNotes = context.notes;
+  state.historyRevision = context.historyRevision;
   state.reviewedId = review.checkpoint?.id || ''; state.pending = review.pending || [];
   renderQuestionsCount(); renderPanel(); if (renderExplorer) renderTree(); renderDecorations(); refreshReviewDiff();
 }
@@ -1165,7 +1168,7 @@ $('#project-select').onchange = async e => {
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   state.tree = []; state.events = []; state.pending = []; state.summaries = []; state.sessions = []; state.counts = {};
-  state.contextNotes = []; state.sideSignature = null; state.activeThread = null;
+  state.contextNotes = []; state.historyRevision = null; state.sideSignature = null; state.activeThread = null;
   renderQuestionsCount(); renderPanel();
   renderTree();
   renderTabs();

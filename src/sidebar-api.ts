@@ -103,7 +103,7 @@ export interface SidebarResponses {
     pendingCount: number;
     counts: Record<string, { added: number; removed: number }>;
   };
-  context: { notes: ContextNote[] };
+  context: { notes: ContextNote[]; historyRevision: string };
 }
 
 // Keep the existing transport and error handling. Only the workspace owns polling.

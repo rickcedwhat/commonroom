@@ -1211,3 +1211,16 @@ test('Context keeps a stale draft, links replacements and archives current guida
   await button('Current · 0').click();
   await expect(card).toHaveCount(0);
 });
+
+test('open Context History refreshes when only archived notes change between polls', async ({ page, workspace }) => {
+  await page.getByRole('tab', { name: 'Context' }).click();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(page.getByText('No history yet.')).toBeVisible();
+  const base = new URL('/api/context', page.url()).href;
+  const project = 'fixture';
+  const { note } = await (await page.request.post(base, { data: { project, title: 'Brief decision', text: 'Retired' } })).json();
+  const archived = await page.request.post(base + '/' + note.id + '/archive', { data: { project, revision: note.revision } });
+  expect(archived.ok()).toBe(true);
+  await expect(page.locator('.context-card')).toContainText('Archived by');
+  await expect(page.getByRole('button', { name: 'Current · 0' })).toBeVisible();
+});
