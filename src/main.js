@@ -32,7 +32,7 @@ const qs = new URLSearchParams(location.search);
 const storageGet = key => { try { return localStorage.getItem(key); } catch (error) { console.warn('Commonroom storage read failed', error); return null; } };
 const storageSet = (key, value) => { try { localStorage.setItem(key, value); } catch (error) { console.warn('Commonroom storage write failed', error); } };
 const state = {
-  project: qs.get('project') || storageGet('commonroom-project') || 'career-hub',
+  project: qs.get('project') || storageGet('commonroom-project'),
   file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], contextNotes: [],
   panel: 'activity', panelOpen: true, threadFilter: 'open', threadsScope: 'all', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
