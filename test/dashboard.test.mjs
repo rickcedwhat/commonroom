@@ -4,7 +4,9 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { mkdir, symlink, unlink, readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -32,9 +34,13 @@ test('dashboard scopes status, verifies starts and never forwards dashboard inte
   const requests = [];
   let offline = false;
   let rejectStart = false;
+  let beforeSample;
   const mock = createServer(async (req, res) => {
     if (offline) return res.writeHead(503).end();
-    if (req.url === '/api/status') return res.end(JSON.stringify({ projects: [main, other] }));
+    if (req.url === '/api/status') {
+      if (beforeSample) await beforeSample();
+      return res.end(JSON.stringify({ projects: [main, other] }));
+    }
     let raw = '';
     for await (const chunk of req) raw += chunk;
     requests.push([req.url, JSON.parse(raw)]);
@@ -67,6 +73,95 @@ test('dashboard scopes status, verifies starts and never forwards dashboard inte
   assert.equal(initial.services[0].status, 'Stopped');
   assert.deepEqual(initial.links, [{ name: 'Docs', url: 'https://example.test/docs' }]);
   assert.doesNotMatch(JSON.stringify(initial), /private|other-web|command|recentLogs|directory/);
+  await t.test('MCP shares only sanitized project destinations and never reuses a stale status', async () => {
+    const client = new Client({ name: 'test', version: '1.0.0' });
+    const transport = new StdioClientTransport({
+      command: process.execPath, args: ['bridge/mcp.mjs'], env: { COMMONROOM_URL: origin },
+    });
+    const name = 'commonroom_project_links';
+    const lookup = async (project = 'sample') => {
+      const result = await client.callTool({ name, arguments: { project } });
+      assert.ok(!result.isError);
+      return JSON.parse(result.content[0].text);
+    };
+    const shareURL = origin + '/api/link-sharing?project=sample';
+    const catalog = await (await fetch(origin + '/api/projects')).json();
+    const scope = catalog.projects.find(p => p.id === 'sample').linkScope;
+    const headers = { origin, 'x-link-scope': scope, 'x-commonroom': 'link-sharing', 'content-type': 'application/json' };
+    const share = body => fetch(shareURL, { method: 'POST', headers, body: JSON.stringify(body) });
+    await client.connect(transport);
+    try {
+      const tools = (await client.listTools()).tools;
+      assert.equal(tools.find(tool => tool.name === name).annotations.readOnlyHint, true);
+      assert.equal((await client.callTool({ name, arguments: { project: 'missing' } })).isError, true);
+      const sample = await lookup();
+      assert.equal(sample.dashboard, 'connected');
+      assert.ok(Number.isFinite(Date.parse(sample.checkedAt)));
+      assert.deepEqual(sample.services, [{ name: 'Web app', url: 'http://localhost:' + port + '/', status: 'Stopped' }]);
+      assert.deepEqual(sample.links, []);
+      assert.equal((await fetch(shareURL)).status, 403);
+      const readShares = async () => (await fetch(shareURL, { headers })).json();
+      const { revision } = await readShares();
+      const wrong = { ...headers, 'x-link-scope': 'wrong-checkout' };
+      assert.equal((await fetch(shareURL, { headers: wrong })).status, 409);
+      const payload = { id: 'local', action: 'share', revision, name: 'Docs', url: 'https://example.test/docs?token=private#private' };
+      assert.equal((await share({ ...payload, url: 'https://user:pass@example.test' })).status, 400);
+      assert.equal((await share({ ...payload, url: 'javascript:alert(1)' })).status, 400);
+      const granted = await (await share(payload)).json();
+      assert.equal((await share(payload)).status, 409);
+      assert.deepEqual((await lookup()).links, [{ name: 'Docs', url: 'https://example.test/docs' }]);
+      assert.deepEqual((await lookup('other')).links, []);
+      assert.doesNotMatch(await readFile(join(directory, 'state.json'), 'utf8'), /private/);
+      service.isStarting = true;
+      assert.equal((await lookup()).services[0].status, 'Unknown');
+      service.isStarting = false;
+      main.directory = tmpdir();
+      const unmatched = await lookup();
+      assert.equal(unmatched.dashboard, 'unmatched');
+      assert.deepEqual(unmatched.services, []);
+      main.directory = directory;
+      offline = true;
+      const down = await lookup();
+      assert.equal(down.dashboard, 'unavailable');
+      assert.deepEqual(down.services, []);
+      assert.deepEqual(down.links, [{ name: 'Docs', url: 'https://example.test/docs' }]);
+      assert.equal((await share({ id: 'local', action: 'revoke', revision: granted.revision })).status, 200);
+      assert.deepEqual((await lookup()).links, []);
+      assert.equal((await share(payload)).status, 409, 'initial revision stays stale after revocation');
+      const empty = await readShares();
+      assert.notEqual(empty.revision, revision);
+      assert.equal((await share({ action: 'revoke', id: 'local', revision: empty.revision })).status, 200);
+      assert.equal((await share({ ...payload, revision: empty.revision })).status, 409, 'absent revocation invalidates pending share');
+      const fresh = await readShares();
+      assert.equal((await share({ ...payload, revision: fresh.revision })).status, 200);
+      assert.deepEqual((await lookup()).links, [{ name: 'Docs', url: 'https://example.test/docs' }]);
+      offline = false;
+      assert.equal((await lookup()).services[0].status, 'Stopped');
+      if (process.platform !== 'win32') {
+        const alias = join(directory, 'checkout');
+        const next = join(directory, 'other');
+        await mkdir(next);
+        await symlink(directory, alias);
+        main.directory = alias;
+        await writeFile(config, JSON.stringify({ projects: [main, other] }));
+        const readBeforeMove = await readShares();
+        beforeSample = async () => {
+          const readBeforeMove = await readShares();
+        beforeSample = null;
+          await unlink(alias);
+          await symlink(next, alias);
+        };
+        const changed = await lookup();
+        assert.equal(changed.dashboard, 'unmatched');
+        assert.deepEqual(changed.services, []);
+        assert.equal((await share({ ...payload, revision: readBeforeMove.revision })).status, 409);
+        assert.deepEqual((await lookup()).links, []);
+        main.directory = directory;
+        await writeFile(config, JSON.stringify({ projects: [main, other] }));
+      }
+      assert.equal(requests.length, 0);
+    } finally { await client.close(); }
+  });
   const start = (extra, source = origin) => fetch(origin + '/api/dashboard/start', { method: 'POST',
     headers: { origin: source, 'x-commonroom': 'start', 'content-type': 'application/json' },
     body: JSON.stringify({ project: 'sample', serviceId: 'web', revision: initial.services[0].revision, ...extra }) });

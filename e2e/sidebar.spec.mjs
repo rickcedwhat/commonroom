@@ -831,7 +831,9 @@ test('unmatched dashboard projects retain imported pins through a preference wri
   const dock = page.locator('#project-links');
   const toggle = dock.getByRole('button', { name: 'Project links', exact: true });
   await toggle.click();
-  const pins = () => page.evaluate(() => JSON.parse(localStorage.getItem('commonroom-links:fixture')).pins);
+  const catalog = await (await page.request.get(new URL('/api/projects', page.url()).href)).json();
+  const scope = catalog.projects.find(p => p.id === 'fixture').linkScope;
+  const pins = () => page.evaluate(scope => JSON.parse(localStorage.getItem('commonroom-checkout-links:' + scope)).pins, scope);
   expect(await pins()).toEqual([pin]);
   await dock.getByText('View all').click();
   await dock.getByLabel('Pin Local app').click();
@@ -840,4 +842,106 @@ test('unmatched dashboard projects retain imported pins through a preference wri
   await page.reload();
   await expect(dock.locator('a')).toHaveCount(2);
   await expect(dock.locator('a').first()).toHaveAttribute('href', url);
+});
+
+test('Agent access previews only sanitized links and revokes on edit and removal', async ({ page, workspace }) => {
+  const links = page.locator('#project-links');
+  const lookup = async () => (await (await page.request.get(new URL('/api/agent/links?project=fixture', page.url()).href)).json()).links;
+  const click = name => links.getByRole('button', { name, exact: true }).click();
+  await click('Add link');
+  await links.getByLabel('Name', { exact: true }).fill('Docs');
+  await links.getByLabel('URL').fill('https://example.test/docs?token=secret#secret');
+  await links.locator('.save-link').click();
+  await expect(links.locator('a')).toBeVisible();
+  expect(await lookup()).toEqual([]);
+  await click('View all');
+  await click('Agent access');
+  await expect(links.locator('.access-row small')).toHaveText('https://example.test/docs');
+  await click('Share Docs');
+  await expect(links.getByLabel('Stop sharing Docs')).toBeVisible();
+  await click('Done');
+  expect(await lookup()).toEqual([{ name: 'Docs', url: 'https://example.test/docs' }]);
+  await page.reload();
+  await click('View all');
+  await click('Edit Docs');
+  await links.getByLabel('URL').fill('https://example.test/private');
+  await click('Save');
+  await expect(links.locator('.link-dialog')).toHaveCount(0);
+  expect(await lookup()).toEqual([]);
+  await click('Agent access');
+  await click('Share Docs');
+  await click('Stop sharing Docs');
+  await expect(links.getByLabel('Share Docs', { exact: true })).toBeVisible();
+  expect(await lookup()).toEqual([]);
+  await click('Share Docs');
+  await expect(links.getByLabel('Stop sharing Docs')).toBeVisible();
+  await click('Done');
+  await click('Edit Docs');
+  await click('Remove');
+  await page.locator('dialog.confirmation .danger-button').click();
+  await expect(links.locator('a')).toHaveCount(0);
+  expect(await lookup()).toEqual([]);
+});
+
+test('a stale editor cannot revoke the shortcut just approved in another window', async ({ page, workspace }) => {
+  const links = page.locator('#project-links');
+  const click = name => links.getByRole('button', { name, exact: true }).click();
+  await click('Add link');
+  await links.getByLabel('Name', { exact: true }).fill('Guide');
+  await links.getByLabel('URL').fill('https://example.test/old');
+  await links.locator('.save-link').click();
+  await click('View all');
+  await click('Edit Guide');
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  const second = other.locator('#project-links');
+  await second.getByText('View all').click();
+  await second.getByLabel('Edit Guide').click();
+  await second.getByLabel('URL').fill('https://example.test/new');
+  await second.locator('.save-link').click();
+  await second.getByText('Agent access').click();
+  await second.getByLabel('Share Guide', { exact: true }).click();
+  await expect(second.getByLabel('Stop sharing Guide')).toBeVisible();
+  await click('Save');
+  await expect(links.getByRole('alert')).toBeVisible();
+  const result = await page.request.get(new URL('/api/agent/links?project=fixture', page.url()).href);
+  expect((await result.json()).links).toEqual([{ name: 'Guide', url: 'https://example.test/new' }]);
+  await other.close();
+});
+
+test('stalled verification releases the editor without changing the link', async ({ page, workspace }) => {
+  const links = page.locator('#project-links');
+  await links.getByText('Add link').click();
+  await links.getByLabel('Name', { exact: true }).fill('Guide');
+  await links.getByLabel('URL').fill('https://example.test/original');
+  await links.locator('.save-link').click();
+  await links.getByText('View all').click();
+  await links.getByLabel('Edit Guide').click();
+  await links.getByLabel('URL').fill('https://example.test/replacement');
+  await page.route('**/api/link-sharing?project=fixture', () => {}, { times: 1 });
+  await links.locator('.save-link').click();
+  await expect(links.getByRole('alert')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(links.locator('dialog')).toHaveCount(0);
+  await expect(links.locator('a')).toHaveAttribute('href', 'https://example.test/original');
+});
+
+test('reusing a project ID cannot load or approve shortcuts from another checkout', async ({ page, workspace }) => {
+  const links = page.locator('#project-links');
+  await links.getByText('Add link').click();
+  await links.getByLabel('Name', { exact: true }).fill('First checkout');
+  await links.getByLabel('URL').fill('https://first.test');
+  await links.locator('.save-link').click();
+  await expect(links.getByText('First checkout')).toBeVisible();
+  await page.route('**/api/projects', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.projects.find(p => p.id === 'fixture').linkScope = 'different-checkout';
+    await route.fulfill({ json: data });
+  });
+  await page.reload();
+  await links.getByText('View all').click();
+  await expect(links.getByText('First checkout')).toHaveCount(0);
+  await links.getByText('Agent access').click();
+  await expect(links.getByRole('alert')).toBeVisible();
 });

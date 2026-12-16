@@ -14,7 +14,7 @@ interface Snapshot {
   links: Destination[];
 }
 
-export function useDashboard(project: string) {
+export function useDashboard(project: string, scope: string) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [offline, setOffline] = useState(false);
   const [failure, setFailure] = useState('');
@@ -38,7 +38,7 @@ export function useDashboard(project: string) {
       clearTimeout(timer);
       const request = ++version;
       try {
-        const res = await fetch('/api/dashboard?project=' + encodeURIComponent(project), { signal });
+        const res = await fetch('/api/dashboard?project=' + encodeURIComponent(project), { signal, headers: { 'X-Link-Scope': scope } });
         if (!res.ok) throw new Error();
         const next: Snapshot = await res.json();
         if (signal.aborted || request !== version) return;
@@ -68,7 +68,7 @@ export function useDashboard(project: string) {
       setFailure('');
       try {
         const res = await fetch('/api/dashboard/start', { method: 'POST', signal,
-          headers: { 'Content-Type': 'application/json', 'X-Commonroom': 'start' },
+          headers: { 'Content-Type': 'application/json', 'X-Commonroom': 'start', 'X-Link-Scope': scope },
           body: JSON.stringify({ project, serviceId: service.id, revision: service.revision }) });
         if (!res.ok) {
           const data = await res.json();
@@ -81,7 +81,7 @@ export function useDashboard(project: string) {
     };
     void refresh();
     return () => { lifetime.abort(); clearTimeout(timer); };
-  }, [project]);
+  }, [project, scope]);
 
   return { snapshot, offline, busy, failure, start: (service: Service) => start.current(service) };
 }
