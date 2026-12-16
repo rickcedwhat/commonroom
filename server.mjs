@@ -1,3 +1,4 @@
+import { normalizeReportPath, projectSessions, reconcileSessions, reportFile } from './lib/sessions.mjs';
 import { activityComparison, choices, gitComparison } from './lib/comparisons.mjs';
 import { recordText } from './lib/history.mjs';
 import { agentLinks, sharingScope, sharingSnapshot, changeSharing } from './lib/agent-links.mjs';
@@ -166,7 +167,8 @@ function pathMetadata(state, projectId, relative) {
   const reviewBases = Object.fromEntries(Object.entries(state.reviewBases?.[projectId] || {}).filter(([key]) => selected(key)));
   return { snapshots, seenPaths, reviewBases };
 }
-function moveStoredPaths(state, projectId, from, to) {
+function moveStoredPaths(state, project, from, to) {
+  const projectId = project.id;
   const move = value => value === from ? to : value?.startsWith(`${from}/`) ? `${to}${value.slice(from.length)}` : value;
   const prefix = `${projectId}:`;
   for (const [key, value] of Object.entries(state.snapshots)) {
@@ -441,8 +443,9 @@ async function api(req, res, url) {
       const original = await historicalText(project, data.path);
       await moveNoReplace(full, next, stat.isDirectory());
       try { await store.updateAtomic(state => {
-        moveStoredPaths(state, project.id, data.path, data.newPath);
+        moveStoredPaths(state, project, data.path, data.newPath);
         recordText(state, { checkout: project.checkout, projectId: project.id, path: data.newPath, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: data.path, afterHash: data.newPath, changeType: 'rename', entryType: stat.isDirectory() ? 'directory' : 'file' }, original, original);
+        reconcileSessions(state, project.checkout);
       }); }
       catch (error) { await moveNoReplace(next, full, stat.isDirectory()).catch(() => {}); throw error; }
       return json(res, 200, { path: data.newPath, previousPath: data.path, type: stat.isDirectory() ? 'directory' : 'file' });
@@ -541,8 +544,9 @@ async function api(req, res, url) {
     catch { fail(404, 'These edits are no longer available.'); }
   }
   if (route === '/api/events' && req.method === 'GET') {
-    const activity = await projectActivity(await projectFor(projectId));
-    return json(res, 200, { events: activity.events.slice(-100).reverse(), summaries: activity.summaries.slice(-30) });
+    const project = await projectFor(projectId);
+    const [activity, sessions] = await Promise.all([projectActivity(project), projectSessions(project, store.state.sessions)]);
+    return json(res, 200, { sessions, events: activity.events.slice(-100).reverse(), summaries: activity.summaries.slice(-30) });
   }
   if (route === '/api/review' && req.method === 'GET') {
     const activity = await projectActivity(await projectFor(projectId));
@@ -761,15 +765,17 @@ async function api(req, res, url) {
     return json(res, 200, { thread });
   }
   if (route === '/api/agent/session' && req.method === 'POST') {
-    const data = await body(req); await projectFor(data.project);
-    if (!data.agent?.trim()) fail(400, 'Agent name required');
-    const session = { id: randomUUID(), projectId: data.project, agent: data.agent.trim(), chatId: data.chatId || null, summary: data.summary || '', startedAt: new Date().toISOString(), endedAt: null };
-    await store.update(state => { state.sessions.push(session); });
+    const data = await body(req);
+    const project = await projectFor(data.project);
+    if (data.summary != null && typeof data.summary !== 'string') fail(400, 'Task summary must be text');
+    if (typeof data.agent !== 'string' || !data.agent.trim()) fail(400, 'Agent name required');
+    const session = { id: randomUUID(), projectId: data.project, checkout: project.checkout, agent: data.agent.trim(), chatId: data.chatId || null, summary: data.summary || '', startedAt: new Date().toISOString(), endedAt: null };
+    await store.updateAtomic(state => { state.sessions.push(session); reconcileSessions(state, project.checkout); });
     return json(res, 201, { session });
   }
   const endSession = route.match(/^\/api\/agent\/session\/([^/]+)\/end$/);
   if (endSession && req.method === 'POST') {
-    const session = await store.update(state => {
+    const session = await store.updateAtomic(state => {
       const current = state.sessions.find(s => s.id === endSession[1]);
       if (!current) fail(404, 'Session not found');
       current.endedAt = new Date().toISOString();
@@ -777,37 +783,57 @@ async function api(req, res, url) {
     });
     return json(res, 200, { session });
   }
-  if (route === '/api/agent/change' && req.method === 'POST') {
+  if ((route === '/api/agent/change' || route === '/api/agent/working-file') && req.method === 'POST') {
     const data = await body(req);
     const session = store.state.sessions.find(s => s.id === data.sessionId && !s.endedAt);
     if (!session) fail(403, 'Active agent session required');
     const project = await projectFor(session.projectId);
-    let afterHash, fileContent;
-    try { fileContent = await readText(await safeFile(project, data.path)); afterHash = digest(fileContent); }
-    catch (error) {
-      if (error.status !== 413) throw error;
-      const base = await fs.realpath(project.directory);
-      if (!data.path || path.isAbsolute(data.path) || data.path.split(/[\\/]/).some(part => !part || part === '..' || ignored.has(part))) fail(400, 'Invalid path');
-      const full = await fs.realpath(path.resolve(base, data.path)).catch(() => fail(404, 'Path not found'));
-      if (!full.startsWith(`${base}${path.sep}`) || !(await fs.stat(full)).isDirectory()) throw error;
-      afterHash = 'directory';
+    if (session.checkout !== project.checkout) fail(403, 'Start a session for this checkout');
+    function activeSession(state) {
+      const current = state.sessions.find(s => s.id === session.id && !s.endedAt);
+      if (!current || current.checkout !== project.checkout) fail(403, 'Start a session for this checkout');
+      return current;
     }
-    await store.update(state => {
-      const latestForPath = [...state.events].reverse().find(e => e.projectId === project.id && e.path === data.path && e.kind === 'edit');
-      const latest = latestForPath?.checkout === project.checkout && latestForPath.afterHash === afterHash && latestForPath.actor === 'Unknown' ? latestForPath : null;
-      if (latest) { latest.observedAs = 'Unknown'; latest.actor = session.agent; latest.source = 'agent'; latest.sessionId = session.id; latest.reportedAt = new Date().toISOString(); }
-      else {
-        const previous = state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)];
-        if (!previous || previous.hash !== afterHash) {
-          const unknownBase = !previous && (!state.scannedProjects?.[project.id] || state.seenPaths?.[project.id]?.[data.path] === 'baseline');
-          if (afterHash !== 'directory') store.captureReviewBase(state, project.id, data.path, !previous && state.seenPaths?.[project.id]?.[data.path] === 'pending-create');
-          recordText(state, { checkout: project.checkout, projectId: project.id, path: data.path, actor: session.agent, source: 'agent', sessionId: session.id, beforeHash: previous?.hash || null, afterHash, changeType: afterHash === 'directory' ? 'directory' : previous || unknownBase ? 'edit' : 'create', ...(afterHash !== 'directory' && (previous?.content !== undefined || !previous) ? changedLines(previous?.content || '', fileContent) : {}) }, previous?.checkout === project.checkout ? previous.content : undefined, fileContent);
-          if (afterHash !== 'directory' && !pendingReviewEvents(state.events.filter(event => event.projectId === project.id), state.checkpoints[project.id]?.id, state.reviewedEvents?.[project.id]).some(event => event.path === data.path)) delete state.reviewBases[project.id][data.path];
-        }
+    return withProjectLock(project.id, async () => {
+      const intent = route === '/api/agent/working-file';
+      let entry;
+      if (!intent || data.path !== null) {
+        if (typeof data.path !== 'string') fail(400, 'Invalid path');
+        data.path = normalizeReportPath(data.path);
+        entry = await projectPath(project, data.path);
       }
-      state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)] = { checkout: project.checkout, hash: afterHash, content: fileContent, observedAt: new Date().toISOString() };
+      if (intent) {
+        if (data.path !== null) await safeFile(project, data.path);
+        await store.updateAtomic(state => {
+          const current = activeSession(state);
+          current.lastReport = new Date().toISOString();
+          current.intent = data.path ? { path: data.path, at: current.lastReport } : null;
+        });
+        return json(res, 200, { ok: true });
+      }
+      const { stat } = entry;
+      const fileContent = stat.isDirectory() ? undefined : await readText(await safeFile(project, data.path));
+      const afterHash = stat.isDirectory() ? 'directory' : digest(fileContent);
+      await store.updateAtomic(state => {
+        const current = activeSession(state);
+        if (afterHash !== 'directory') reportFile(current, data.path);
+        else current.lastReport = new Date().toISOString();
+        const latestForPath = [...state.events].reverse().find(e => e.projectId === project.id && e.path === data.path && e.kind === 'edit');
+        const latest = latestForPath?.checkout === project.checkout && latestForPath.afterHash === afterHash && latestForPath.actor === 'Unknown' ? latestForPath : null;
+        if (latest) { latest.observedAs = 'Unknown'; latest.actor = session.agent; latest.source = 'agent'; latest.sessionId = session.id; latest.reportedAt = new Date().toISOString(); }
+        else {
+          const previous = state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)];
+          if (!previous || previous.hash !== afterHash) {
+            const unknownBase = !previous && (!state.scannedProjects?.[project.id] || state.seenPaths?.[project.id]?.[data.path] === 'baseline');
+            if (afterHash !== 'directory') store.captureReviewBase(state, project.id, data.path, !previous && state.seenPaths?.[project.id]?.[data.path] === 'pending-create');
+            recordText(state, { checkout: project.checkout, projectId: project.id, path: data.path, actor: session.agent, source: 'agent', sessionId: session.id, beforeHash: previous?.hash || null, afterHash, changeType: afterHash === 'directory' ? 'directory' : previous || unknownBase ? 'edit' : 'create', ...(afterHash !== 'directory' && (previous?.content !== undefined || !previous) ? changedLines(previous?.content || '', fileContent) : {}) }, previous?.checkout === project.checkout ? previous.content : undefined, fileContent);
+            if (afterHash !== 'directory' && !pendingReviewEvents(state.events.filter(event => event.projectId === project.id), state.checkpoints[project.id]?.id, state.reviewedEvents?.[project.id]).some(event => event.path === data.path)) delete state.reviewBases[project.id][data.path];
+          }
+        }
+        state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)] = { checkout: project.checkout, hash: afterHash, content: fileContent, observedAt: new Date().toISOString() };
+      });
+      return json(res, 200, { hash: afterHash });
     });
-    return json(res, 200, { hash: afterHash });
   }
   if (route === '/api/agent/context' && req.method === 'GET') {
     const activity = await projectActivity(await projectFor(projectId));

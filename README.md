@@ -42,6 +42,14 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 - Pending agent and Unknown edits shade added lines green in the editor. A red bar at each deletion expands to show the removed text; the shading clears when the project is marked reviewed. Older activity recorded before Commonroom stored review baselines is labeled as unavailable.
 - Consecutive UI saves of the same file form one activity. If the latest activity is immediately undone back to its original content within 10 seconds, it disappears. A comment, review, or agent action between the edit and undo keeps both edits in the trail.
 
+### Agent sessions
+
+Activity lists open sessions for the selected checkout above the review queue. Expand an agent’s task to see its last report and up to 20 distinct, recently reported files. Select a file to open it. Ignored paths are filtered out. Each agent has its own list, even when multiple agents report the same file.
+
+- **Plans to edit** means the agent explicitly called `commonroom_working_file` with an existing file path. It expires in five minutes. Repeat to renew, pass `path: null` to clear it, or call `commonroom_report_change` on that path after saving. Intent never attributes an edit or locks the file.
+- **Recently reported** comes from `commonroom_report_change`. A report can update the list even if the file hash is unchanged. An open session alone never claims an external edit.
+- After 30 minutes without a working-file or change report, an open session moves to **All → inactive**. A new report brings it back. There is no automatic heartbeat. Ending a session removes its indicator and keeps its Activity history. Start a fresh session after changing checkouts or upgrading from a version without checkout tracking. Reports use project-relative paths and reject symlinks.
+
 ## Comparing changes
 
 - In **Activity**, open an edit’s **••• → View diff**. Expand a summary and use the same menu on a file to step through its individual edits. **Open current** opens the live path when it still exists.
@@ -61,7 +69,9 @@ Replace `example-app` in the examples with a project ID from `commonroom_project
 | Read open questions and recent activity | `GET /api/agent/context?project=<id>` |
 | Read a file and its hash | `GET /api/file?project=<id>&path=<relative-path>` |
 | Ask a human | `POST /api/agent/threads` with sessionId, path, text and anchor including revision |
-| Start an attributable work session | `POST /api/agent/session` with `{"project":"example-app","agent":"Codex","chatId":"..."}` |
+| Start an attributable work session | `POST /api/agent/session` with `{"project":"example-app","agent":"Codex","summary":"Update tests","chatId":"..."}` |
+| Declare or clear editing intent | `POST /api/agent/working-file` with `{"sessionId":"...","path":"src/App.tsx"}` or a null path |
+| Read open sessions and reported files | `GET /api/events?project=<id>` or `commonroom_events` |
 | Report a changed file after writing it | `POST /api/agent/change` with `{"sessionId":"...","path":"src/App.tsx"}` |
 | Answer a thread | `POST /api/threads/<thread-id>/reply` with `{"author":"agent","sessionId":"...","text":"..."}` |
 | Condense edit activities | `POST /api/agent/activity-summary` with `{"sessionId":"...","eventIds":["..."],"title":"...","description":"..."}` |

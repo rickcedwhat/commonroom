@@ -69,9 +69,21 @@ export interface Thread {
   messages: (AuthoredText & { source?: 'ui' | 'agent'; requestReply?: boolean })[];
 }
 
+export interface AgentSession {
+  key: string;
+  agent: string;
+  summary: string;
+  startedAt: string;
+  lastReport: string;
+  stale: boolean;
+  pathsUnavailable: boolean;
+  intent: string | null;
+  files: { path: string; at: string }[];
+}
+
 export interface SidebarResponses {
   threads: { threads: Thread[] };
-  events: { events: ActivityEvent[]; summaries: Summary[] };
+  events: { events: ActivityEvent[]; summaries: Summary[]; sessions: AgentSession[] };
   review: {
     checkpoint: Review | null;
     pending: Edit[];

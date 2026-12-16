@@ -241,3 +241,26 @@
   .topbar:has(#recover:not([hidden])) { height:auto; display:grid; grid-template-columns:minmax(0,1fr) auto; padding-block:6px }
   .topbar .top-action { font-size:11px }
 }
+
+.agent-sessions {
+  max-height:32%; flex:none; overflow:auto; padding:8px 12px; background:var(--surface-alt);
+  border-bottom:1px solid var(--border); font-size:12px; overflow-wrap:anywhere;
+}
+.agent-sessions > strong { display:flex; align-items:center; gap:6px; color:var(--green); font-size:11px }
+.agent-sessions > strong::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor }
+.agent-sessions summary { cursor:pointer; padding:5px 0; color:var(--muted); line-height:1.5 }
+.agent-session + .agent-session { border-top:1px solid var(--border) }
+.agent-session summary span { color:var(--text) }
+.agent-session small { display:block; font-size:11px; color:var(--muted); padding-left:14px }
+.agent-session:not([open]) summary { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.agent-session:not([open]) summary small { overflow:hidden; text-overflow:ellipsis }
+.agent-session .agent-intent { color:var(--accent); font-weight:500 }
+.agent-session > div { display:flex; align-items:center; gap:6px; margin:3px 0 3px 14px }
+.agent-session > div > button:first-child {
+  min-width:0; flex:1; padding:4px; background:transparent; border:0; text-align:left;
+  color:var(--accent); font:inherit; overflow-wrap:anywhere; cursor:pointer; border-radius:4px;
+}
+.agent-session > div > button:first-child:hover { background:var(--accent-soft) }
+.agent-session > div > button:disabled { color:var(--muted); cursor:default }
+.agent-session > div > button[aria-current=true] { background:var(--accent-soft); font-weight:600 }
+.agent-session .agent-intent[data-current=true] { color:var(--amber); font-weight:600 }

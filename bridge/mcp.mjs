@@ -44,8 +44,9 @@ register('commonroom_create_thread', 'Ask the human a question at a line, range 
   return { threadId: thread.id, url: url.href, thread };
 });
 
-register('commonroom_events', 'Read edit activity and agent summaries for a project.', { project: z.string() }, ({ project }) => request(`/api/events?project=${encodeURIComponent(project)}`), true);
+register('commonroom_events', 'Read edit activity, agent summaries and open sessions with reported files for a project.', { project: z.string() }, ({ project }) => request(`/api/events?project=${encodeURIComponent(project)}`), true);
 register('commonroom_start_session', 'Start an attributable agent session before changing project files or answering IDE threads.', { project: z.string(), agent: z.string(), chatId: z.string().optional(), summary: z.string().optional() }, args => request('/api/agent/session', 'POST', args));
+register('commonroom_working_file', 'Declare intent to edit an existing file for five minutes, or pass null to clear. This does not attribute an edit.', { sessionId: z.string(), path: z.string().nullable() }, args => request('/api/agent/working-file', 'POST', args));
 register('commonroom_report_change', 'Report a file changed by the active agent session after writing it.', { sessionId: z.string(), path: z.string() }, args => request('/api/agent/change', 'POST', args));
 const cardUri = 'ui://commonroom/thread-card.html';
 const mimeType = 'text/html;profile=mcp-app';
