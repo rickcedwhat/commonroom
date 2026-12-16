@@ -1001,7 +1001,7 @@ test('header actions fit long projects, inbox counts and draft recovery at split
 test.describe('File tab keyboard navigation', () => {
   test.use({ seedTree: true });
   test('arrows cross pinned regions and preserve focus through an autosave', async ({ page, workspace }) => {
-    await page.evaluate(() => localStorage.setItem('commonroom-tabs:fixture', JSON.stringify({
+    await page.addInitScript(() => localStorage.setItem('commonroom-tabs:fixture', JSON.stringify({
       paths: ['demo.ts', ...Array.from({ length: 15 }, (_, i) => 'file-' + i + '.ts')], pinned: ['demo.ts'],
     })));
     await page.reload();
@@ -1035,7 +1035,7 @@ test.describe('File tab keyboard navigation', () => {
   });
 
   test('activation reveals the requested tab even if focus moved during loading', async ({ page, workspace }) => {
-    await page.evaluate(() => localStorage.setItem('commonroom-tabs:fixture', JSON.stringify({
+    await page.addInitScript(() => localStorage.setItem('commonroom-tabs:fixture', JSON.stringify({
       paths: ['demo.ts', ...Array.from({ length: 15 }, (_, i) => 'file-' + i + '.ts')],
     })));
     await page.reload();
