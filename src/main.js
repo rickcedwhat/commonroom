@@ -34,7 +34,7 @@ const storageGet = key => { try { return localStorage.getItem(key); } catch (err
 const storageSet = (key, value) => { try { localStorage.setItem(key, value); } catch (error) { console.warn('Commonroom storage write failed', error); } };
 const state = {
   project: qs.get('project') || storageGet('commonroom-project'),
-  file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], contextNotes: [],
+  file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], sessions: [], contextNotes: [],
   panel: 'activity', panelOpen: true, threadFilter: 'open', threadsScope: 'all', activeThread: qs.get('thread') || null,
   anchor: null, hash: '', savedContent: '', loading: false, saveTimer: null, saving: false,
   reviewedId: '', pending: [], reviewDiff: null, reviewDiffKey: '', reviewRequestId: 0, showHistory: false, conflict: false, tabs: [], openRequestId: 0,
@@ -647,7 +647,7 @@ async function refreshSide(renderExplorer = true, treeChanged = false) {
     updateUrl();
     notice('This thread is no longer available.');
   }
-  state.threads = threads.threads; state.events = events.events; state.summaries = events.summaries || []; state.contextNotes = context.notes;
+  state.threads = threads.threads; state.events = events.events; state.summaries = events.summaries || []; state.sessions = events.sessions || []; state.contextNotes = context.notes;
   state.reviewedId = review.checkpoint?.id || ''; state.pending = review.pending || [];
   renderQuestionsCount(); renderPanel(); if (renderExplorer) renderTree(); renderDecorations(); refreshReviewDiff();
   if (focusedId && document.getElementById(focusedId)) { const input = document.getElementById(focusedId); input.focus(); input.setSelectionRange(selection.start, selection.end); }
@@ -1156,7 +1156,7 @@ $('#project-select').onchange = async e => {
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
-  state.tree = []; state.events = []; state.pending = []; state.summaries = []; state.counts = {};
+  state.tree = []; state.events = []; state.pending = []; state.summaries = []; state.sessions = []; state.counts = {};
   state.contextNotes = []; state.sideSignature = null; state.activeThread = null;
   renderQuestionsCount(); renderPanel();
   renderTree();
@@ -1346,7 +1346,8 @@ async function copyAgentSetup() {
   const directory = state.projects.find(p => p.id === state.project)?.directory || state.project;
   const instructions =
     `Run npm run bridge from Commonroom. For ${directory} use project ${JSON.stringify(state.project)}. ` +
-    'Call commonroom_read_file(project, path) before editing, then commonroom_start_session(project, agent). ' +
+    'Call commonroom_read_file(project, path) before editing, then commonroom_start_session(project, agent, summary). ' +
+    'Declare intent with commonroom_working_file(sessionId, path) before editing an existing file. It expires in 5 minutes. ' +
     'Edit locally, call commonroom_report_change(sessionId, path) for each edit and commonroom_summarize_edits for related changes. ' +
     'For a decision, call commonroom_read_file(project, path) again immediately before commonroom_create_thread. ' +
     'Choose the anchor from that response’s content and use its hash as revision. Pass sessionId, path, text, revision and anchor to commonroom_create_thread. ' +
@@ -1390,9 +1391,9 @@ async function reviewActivity(project, action) {
 
 function renderActivity() {
   if (!activityRoot) return;
-  const { project, file, platform, tree, threads, pending, events, summaries, counts, undoId, showHistory } = state;
+  const { project, file, platform, tree, threads, pending, events, summaries, sessions, counts, undoId, showHistory } = state;
   activityRoot.render({
-    project, file, platform, tree, threads, pending, events, summaries, counts, undoId, showHistory,
+    project, file, platform, tree, threads, pending, events, summaries, sessions, counts, undoId, showHistory,
     collapsed: new Set(collapsedActivity), busy: reviewingProjects.has(project),
     onFilter(history) { state.showHistory = history; renderActivity(); },
     onToggle(key) {

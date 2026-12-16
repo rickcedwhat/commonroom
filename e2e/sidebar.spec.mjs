@@ -1096,3 +1096,62 @@ test('compare an Activity edit and its session without reviewing or changing the
   await expect(modal).toHaveCount(0);
   await expect(row).toBeVisible();
 });
+
+test('Activity separates concurrent file reports, intent and unrelated disk edits', async ({ page, workspace }) => {
+  const origin = new URL(page.url()).origin;
+  async function post(action, data) {
+    const result = await page.request.post(origin + '/api/agent/' + action, { data });
+    expect(result.ok()).toBe(true);
+    return result.json();
+  }
+  const start = async (agent, summary) => (await post('session', { project: 'fixture', agent, summary })).session.id;
+  const first = await start('Codex', 'Add tests');
+  const second = await start('Helper', 'Update docs');
+  await writeFile(join(workspace.directory, 'shared.ts'), 'export const a = 1;');
+  await post('change', { sessionId: first, path: 'shared.ts' });
+  await post('change', { sessionId: second, path: 'shared.ts' });
+  await post('change', { sessionId: first, path: 'demo.ts' });
+  await post('working-file', { sessionId: second, path: 'demo.ts' });
+  await writeFile(join(workspace.directory, 'unrelated.ts'), 'unrelated');
+  await page.reload();
+  const panel = page.locator('.agent-sessions');
+  await expect(panel).toContainText('2 active sessions');
+  const codex = panel.locator('.agent-session').filter({ hasText: 'Add tests' });
+  const helper = panel.locator('.agent-session').filter({ hasText: 'Update docs' });
+  await expect(helper).toContainText('Plans to edit · demo.ts');
+  await expect(helper).toContainText('1 reported file');
+  await expect(codex).toContainText('2 reported files');
+  await expect(panel).not.toContainText('unrelated.ts');
+  await expect(page.locator('#mark-reviewed')).toBeVisible();
+  await codex.locator('summary').click();
+  await codex.getByRole('button', { name: 'shared.ts' }).click();
+  await expect(page).toHaveURL(/file=shared.ts/);
+  const events = async () => (await (await page.request.get(origin + '/api/events?project=fixture')).json()).events;
+  expect((await events()).find(e => e.path === 'unrelated.ts').actor).toBe('Unknown');
+  await post('session/' + first + '/end', {});
+  await expect(codex).toHaveCount(0);
+  expect((await events()).find(e => e.path === 'shared.ts').actor).toBe('Codex');
+  await page.selectOption('#project-select', 'second');
+  await expect(panel).toHaveCount(0);
+  await page.selectOption('#project-select', 'fixture');
+  await expect(helper).toBeVisible();
+  await expect(codex).toHaveCount(0);
+});
+
+test('inactive sessions stay out of Pending and remain discoverable under All', async ({ page, workspace }) => {
+  const startedAt = new Date(Date.now() - 60 * 60_000).toISOString();
+  await page.route('**/api/events?project=fixture', async route => {
+    const response = await route.fetch();
+    const sessions = [{ key: 'sleeping', agent: 'Helper', summary: 'Stale task', startedAt, lastReport: startedAt,
+      stale: true, intent: null, files: [{ path: 'demo.ts', at: startedAt }] }];
+    await route.fulfill({ response, json: { ...await response.json(), sessions } });
+  });
+  await page.reload();
+  await expect(page.locator('.activity-list')).toContainText('You’re caught up.');
+  await expect(page.locator('.agent-sessions')).toHaveCount(0);
+  await page.locator('#activity-all').click();
+  await page.getByText('1 inactive · No report in 30 min').click();
+  await expect(page.getByText(/Stale task/)).toBeVisible();
+  await page.locator('#activity-pending').click();
+  await expect(page.locator('.agent-sessions')).toHaveCount(0);
+});

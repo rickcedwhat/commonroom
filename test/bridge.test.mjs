@@ -63,6 +63,14 @@ test('MCP reads establish baselines and agent questions stay in their session pr
   assert.deepEqual((await context()).recentEvents, []);
   const { session } = await call('start_session', { project: 'one', agent: 'Helper' });
   const sessionId = session.id;
+  const sessions = async () => (await call('events', { project: 'one' })).sessions;
+  await call('working_file', { sessionId, path: file });
+  assert.equal((await sessions())[0].intent, file);
+  assert.deepEqual((await sessions())[0].files, []);
+  await call('working_file', { sessionId, path: null });
+  assert.equal((await sessions())[0].intent, null);
+  await call('working_file', { sessionId, path: '../projects.json' }, true);
+  await call('working_file', { sessionId, path: file });
   const question = { sessionId, path: file, text: 'Why?', revision: before.hash, anchor: { kind: 'symbol', symbol: 'ready' } };
   for (const invalid of [{ project: 'two' }, { sessionId: 'missing' }, { path: '../projects.json' },
     { anchor: { kind: 'range', line: 1, endLine: 3 } }, { anchor: { kind: 'line', line: 3 } }]) {
@@ -86,6 +94,8 @@ test('MCP reads establish baselines and agent questions stay in their session pr
   const after = await call('read_file', target);
   assert.equal((await context()).recentEvents.at(-1).actor, 'Unknown');
   await call('report_change', { sessionId, path: file });
+  assert.equal((await sessions())[0].intent, null);
+  assert.equal((await sessions())[0].files[0].path, file);
   const edits = (await context()).recentEvents.filter(e => e.kind === 'edit');
   assert.equal(edits.length, 1);
   assert.equal(edits[0].actor, 'Helper');
@@ -101,5 +111,7 @@ test('MCP reads establish baselines and agent questions stay in their session pr
   const followUp = await call('reply', { sessionId, threadId, text: 'Another decision', requestReply: true });
   assert.equal(followUp.thread.messages.at(-1).requestReply, true);
   await call('end_session', { sessionId });
+  assert.deepEqual(await sessions(), []);
+  await call('working_file', { sessionId, path: file }, true);
   await call('create_thread', { ...question, revision: after.hash }, true);
 });

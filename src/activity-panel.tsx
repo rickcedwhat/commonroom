@@ -1,7 +1,7 @@
 import { Comparison } from './comparison';
 import { Fragment, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { ActivityEvent, Edit, SidebarResponses, Thread } from './sidebar-api';
+import type { ActivityEvent, AgentSession, Edit, SidebarResponses, Thread } from './sidebar-api';
 import { describe, historyEvents, join, summaryFiles, visibleEvents } from './activity.js';
 import { Time } from './time-stamp';
 
@@ -91,6 +91,48 @@ function ActivityMenu({ menu, model, close }: {
       <button id="copy-bridge" onClick={() => { close(); model.onSetup(); }}>Copy setup</button>
     </>}
   </div>;
+}
+
+function SessionList({ model, paths }: { model: ActivityProps; paths: Map<string, string> }) {
+  const active = model.sessions.filter(session => !session.stale);
+  const stale = model.sessions.filter(session => session.stale);
+  if (!active.length && !(model.showHistory && stale.length)) return null;
+
+  function link(path: string) {
+    const available = paths.get(path) === 'file';
+    return <button disabled={!available} aria-current={model.file === path ? "true" : undefined} title={available ? path : path + ' · Unavailable'}
+      onClick={() => model.onLocation(path, 1, 1, false)}>{path}</button>;
+  }
+
+  function row(session: AgentSession) {
+    const { key, agent, summary, startedAt, intent, files } = session;
+    const here = intent === model.file;
+    return <details key={key} className="agent-session">
+      <summary>
+        <span><strong>{agent}</strong> · {summary || 'No task specified'}</span>
+        <small>Started <time dateTime={startedAt} title={new Date(startedAt).toLocaleString()}>
+          {new Date(startedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>
+          {' · '}{files.length} reported {files.length === 1 ? 'file' : 'files'}</small>
+        {intent && <small className="agent-intent" data-current={here}>Plans to edit · {intent}</small>}
+      </summary>
+      {intent && <div>{link(intent)}</div>}
+      <small>Last report · {new Date(session.lastReport).toLocaleString()}</small>
+      {files.length > 0 && <small>Recently reported</small>}
+      {files.map(({ path, at }) => <div key={path}>{link(path)}
+        <Time value={at} identity={key + ':' + path} /></div>)}
+    </details>;
+  }
+
+  return <section className="agent-sessions" aria-label="Agent sessions">
+    {active.length > 0 && <>
+      <strong>{active.length} active {active.length === 1 ? 'session' : 'sessions'}</strong>
+      {active.map(row)}
+    </>}
+    {model.showHistory && stale.length > 0 && <details>
+      <summary>{stale.length} inactive · No report in 30 min</summary>
+      {stale.map(row)}
+    </details>}
+  </section>;
 }
 
 function ActivityPanel({ model }: { model: ActivityProps }) {
@@ -214,6 +256,7 @@ function ActivityPanel({ model }: { model: ActivityProps }) {
       </div>
       {more('setup')}
     </div>
+    <SessionList model={model} paths={paths} />
     <div className="activity-list" tabIndex={0} role="region" aria-label="Activity entries" onScroll={close}>
       {undoId && <div className="activity-section" role="status">Marked reviewed
         <button id="undo-review" disabled={model.busy} onClick={() => model.onReview({ kind: 'undo', id: undoId })}>Undo</button>
