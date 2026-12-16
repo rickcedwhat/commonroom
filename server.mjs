@@ -1,3 +1,4 @@
+import { dashboardFor, startService } from './lib/dashboard.mjs';
 import { makeAnchor } from './lib/anchors.mjs';
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -319,6 +320,16 @@ async function checkedAnchor(project, data) {
 async function api(req, res, url) {
   const route = url.pathname;
   if (route === '/api/projects' && req.method === 'GET') return json(res, 200, { projects: await projects(), platform: process.platform });
+  if (route === '/api/dashboard' && req.method === 'GET') {
+    const project = await projectFor(url.searchParams.get('project'));
+    return json(res, 200, await dashboardFor(project, req.socket.localPort));
+  }
+  if (route === '/api/dashboard/start' && req.method === 'POST') {
+    if (req.headers.origin !== 'http://' + req.headers.host || req.headers['x-commonroom'] !== 'start') fail(403, 'Use Commonroom to start services');
+    const data = await body(req);
+    if (typeof data?.project !== 'string') fail(400, 'Invalid project');
+    return json(res, 202, await startService(await projectFor(data.project), req.socket.localPort, data));
+  }
   if (route === '/api/reveal' && req.method === 'POST') {
     if (req.headers.origin !== 'http://' + req.headers.host || req.headers['x-commonroom'] !== 'reveal') fail(403, 'Use Commonroom to reveal files');
     const data = await body(req);

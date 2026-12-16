@@ -101,3 +101,34 @@
 @media(pointer:coarse) {
   .folder summary, .tree-file, #project-links button { min-height:38px }
 }
+
+.links-caption {
+  padding:10px 6px 5px; font-size:11px; text-transform:uppercase;
+  letter-spacing:.05em; font-weight:600; color:var(--muted)
+}
+.server-label { display:flex; flex:1; align-items:center; gap:9px; padding:6px; min-width:0 }
+.server-label > span:nth-child(2) { min-width:0; flex:1 }
+.server-dot {
+  display:inline-block; width:7px; height:7px; border-radius:50%; border:1px solid var(--muted);
+  margin-right:5px
+}
+.server-dot:is([data-state=Running],[data-state=External]) { background:var(--green); border-color:var(--green) }
+.server-dot[data-state=Starting] { background:var(--amber); border-color:var(--amber) }
+#project-links button.start-service {
+  flex:none; border:1px solid var(--border); color:var(--accent); background:var(--surface);
+  padding:4px 7px; font-weight:550
+}
+#project-links button.start-service:hover { background:var(--accent-soft) }
+#project-links button.start-service:disabled { opacity:.55 }
+.service-note { padding:6px; color:var(--muted); font-size:11px; line-height:1.5; overflow-wrap:anywhere; margin:0 }
+.service-note:empty { display:none }
+@container (max-width:260px) {
+  .links-full .project-link:has(.start-service) .link-symbol { display:none }
+  #project-links .project-link button { padding-inline:4px }
+}
+@container (max-width:205px) {
+  .links-full .project-link:has(.start-service) { flex-wrap:wrap }
+  .links-dock .server-label .link-symbol { display:none }
+  .links-full .server-label { flex-basis:100% }
+  .project-link:has(.start-service) .server-label { padding-block:3px }
+}
