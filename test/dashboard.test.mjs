@@ -1,0 +1,113 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+test('dashboard scopes status, verifies starts and never forwards dashboard internals', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'room-dashboard-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const listener = createServer();
+  const port = await listen(listener);
+  t.after(() => listener.close());
+  const service = { id: 'web', name: 'Web app', port, isStarting: false, dashboardRunning: false,
+    isPortOpen: false, isExternal: false, command: 'private command', recentLogs: ['private logs'] };
+  const main = { id: 'sample', directory, services: [service], links: [
+    { label: 'Docs', url: 'https://example.test/docs?token=private#private' },
+    { label: 'Duplicate', url: 'https://example.test/docs' },
+    { label: 'Invalid', url: 'javascript:alert(1)' },
+    { label: 'Invalid', url: 'https://user:private@example.test' },
+  ] };
+  const other = { id: 'other', directory, services: [{ ...service, port: 9999, id: 'other-web' }] };
+  const requests = [];
+  let offline = false;
+  let rejectStart = false;
+  const mock = createServer(async (req, res) => {
+    if (offline) return res.writeHead(503).end();
+    if (req.url === '/api/status') return res.end(JSON.stringify({ projects: [main, other] }));
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    requests.push([req.url, JSON.parse(raw)]);
+    res.end(JSON.stringify({ success: !rejectStart, pid: 1111 }));
+  });
+  const dashboardPort = await listen(mock);
+  t.after(() => { mock.close(); mock.closeAllConnections(); });
+  const config = join(directory, 'projects.json');
+  await writeFile(config, JSON.stringify({ projects: [main, other] }));
+  const child = spawn(process.execPath, ['server.mjs'], { env: { ...process.env, PORT: '0', NODE_ENV: 'production',
+    LOCAL_DEV_DASHBOARD_CONFIG: config, LOCAL_DEV_DASHBOARD_PORT: String(dashboardPort),
+    COMMONROOM_STATE_PATH: join(directory, 'state.json') }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const done = once(child, 'exit');
+      child.kill();
+      await done;
+    }
+  });
+  let origin;
+  for await (const line of createInterface({ input: child.stdout })) {
+    origin = line.match(/^Commonroom: (http:\/\/127\.0\.0\.1:\d+)$/)?.[1];
+    if (origin) break;
+  }
+  assert.ok(origin);
+  const status = () => fetch(origin + '/api/dashboard?project=sample');
+  const get = async () => (await status()).json();
+  const initial = await get();
+  assert.equal(initial.services.length, 1);
+  assert.equal(initial.services[0].status, 'Stopped');
+  assert.deepEqual(initial.links, [{ name: 'Docs', url: 'https://example.test/docs' }]);
+  assert.doesNotMatch(JSON.stringify(initial), /private|other-web|command|recentLogs|directory/);
+  const start = (extra, source = origin) => fetch(origin + '/api/dashboard/start', { method: 'POST',
+    headers: { origin: source, 'x-commonroom': 'start', 'content-type': 'application/json' },
+    body: JSON.stringify({ project: 'sample', serviceId: 'web', revision: initial.services[0].revision, ...extra }) });
+  assert.equal((await start({}, 'http://localhost:1234')).status, 403);
+  assert.equal((await start({ command: 'unexpected' })).status, 400);
+  assert.equal((await start({ serviceId: 'other-web' })).status, 409);
+  assert.equal((await start()).status, 409); // occupied despite stale dashboard sample
+  await new Promise(resolve => listener.close(resolve));
+  main.directory = tmpdir();
+  assert.deepEqual((await get()).services, []);
+  assert.equal((await start()).status, 409);
+  main.directory = directory;
+  service.command = 'changed';
+  assert.equal((await start()).status, 409);
+  service.command = 'private command';
+  other.services[0].id = 'web';
+  assert.equal((await get()).services[0].canStart, false);
+  assert.equal((await start()).status, 409);
+  other.services[0].id = 'other-web';
+  Object.assign(service, { isPortOpen: true, isExternal: true });
+  assert.equal((await get()).services[0].status, 'External');
+  assert.equal((await start()).status, 409);
+  Object.assign(service, { dashboardRunning: true, isExternal: false });
+  assert.equal((await get()).services[0].status, 'Running');
+  assert.equal((await start()).status, 409);
+  Object.assign(service, { isPortOpen: false, isStarting: true });
+  assert.equal((await get()).services[0].status, 'Starting');
+  assert.equal((await start()).status, 409);
+  Object.assign(service, { isStarting: false });
+  assert.equal((await get()).services[0].status, 'Unknown');
+  service.dashboardRunning = false;
+  offline = true;
+  assert.equal((await status()).status, 503);
+  assert.equal((await start()).status, 503);
+  offline = false;
+  assert.equal(requests.length, 0);
+  rejectStart = true;
+  assert.equal((await start()).status, 502);
+  rejectStart = false;
+  const accepted = await start();
+  assert.equal(accepted.status, 202);
+  assert.deepEqual(await accepted.json(), { accepted: true });
+  assert.deepEqual(requests, Array(2).fill(['/api/start', { serviceId: 'web' }]));
+});

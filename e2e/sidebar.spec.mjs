@@ -71,7 +71,7 @@ const test = base.extend({
       await writeFile(state, JSON.stringify({ events, summaries, threads }));
       child = spawn(process.execPath, ['server.mjs'], {
         env: { ...process.env, NODE_ENV: 'production', PORT: '0',
-          LOCAL_DEV_DASHBOARD_CONFIG: config, COMMONROOM_STATE_PATH: state },
+          LOCAL_DEV_DASHBOARD_CONFIG: config, LOCAL_DEV_DASHBOARD_PORT: '0', COMMONROOM_STATE_PATH: state },
         stdio: ['ignore', 'pipe', 'inherit'],
       });
       const output = createInterface({ input: child.stdout });
@@ -718,4 +718,74 @@ test('project shortcuts validate, pin, replace, edit and remove safely', async (
   await expect(links).not.toContainText('Preview');
   await click('Back to files');
   await expect(links.locator('a')).toHaveCount(1);
+});
+
+test('dashboard deduplicates destinations and waits for a fresh sample before opening a service', async ({ page, workspace }) => {
+  const links = page.locator('#project-links');
+  const service = { id: 'svc', name: 'App', port: 5173, url: 'http://localhost:5173/', revision: 'one',
+    canStart: true, status: 'Stopped' };
+  const requests = [];
+  await page.route('**/api/dashboard?project=fixture', route => route.fulfill({ json: {
+    connected: true, services: [service], links: [{ name: 'Dashboard docs', url: 'https://docs.example.test/' }],
+  } }));
+  await page.route('**/api/dashboard/start', async route => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) return route.fulfill({ status: 502, json: { error: 'Start failed.' } });
+    await route.fulfill({ status: 202, json: { accepted: true } });
+  });
+  await page.evaluate(() => localStorage.setItem('commonroom-links:fixture', JSON.stringify({
+    links: [{ id: 'docs', name: 'My docs', url: 'https://docs.example.test/' }], pins: ['docs'],
+  })));
+  await page.reload();
+  await links.getByText('View all').click();
+  await expect(links.getByText('App')).toBeVisible();
+  await expect(links.getByText('Dashboard docs')).toHaveCount(0);
+  await expect(links.getByText('My docs')).toBeVisible();
+  await links.getByLabel('Pin App').click();
+  await links.getByLabel('Back to files').click();
+  const start = links.getByRole('button', { name: 'Start App' });
+  await start.click();
+  await expect(links.getByText('Start failed.')).toBeVisible();
+  await start.click();
+  await expect(links).toContainText('Starting');
+  await expect(start).toHaveCount(0);
+  await expect(links.locator('a[href*=localhost]')).toHaveCount(0);
+  service.status = 'Running';
+  service.canStart = false;
+  await expect(links).toContainText('Running');
+  await expect(links.locator('a[href*=localhost]')).toHaveCount(1);
+  expect(requests).toEqual(Array(2).fill({ project: 'fixture', serviceId: 'svc', revision: 'one' }));
+});
+
+test('late dashboard responses cannot cross projects and offline mode preserves custom pins', async ({ page, workspace }) => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const fixture = '**/api/dashboard?project=fixture';
+  await page.route(fixture, async route => {
+    await gate;
+    await route.fulfill({ json: { connected: true, services: [], links: [{ name: 'Old docs', url: 'https://old.test/' }] } });
+  });
+  let offline = true;
+  await page.route('**/api/dashboard?project=second', route => offline ? route.fulfill({ status: 503 }) :
+    route.fulfill({ json: { connected: true, services: [
+      { id: 'external', name: 'External site', url: 'http://localhost:5173/', status: 'External', port: 5173, canStart: false },
+    ], links: [] } }));
+  await page.evaluate(() => localStorage.setItem('commonroom-links:second', JSON.stringify({
+    links: [{ id: 'docs', name: 'Second docs', url: 'https://docs.example.test/' }], pins: ['docs'],
+  })));
+  const waiting = page.waitForRequest(fixture);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waiting;
+  try {
+    await page.selectOption('#project-select', 'second');
+    await expect(page.locator('#project-links')).toContainText('Dashboard unavailable');
+  } finally { release(); }
+  const links = page.locator('#project-links');
+  await expect(links.getByText('Second docs')).toBeVisible();
+  await links.getByText('View all').click();
+  offline = false;
+  await expect(links.getByText('External site')).toBeVisible({ timeout: 10000 });
+  await expect(links).not.toContainText('Old docs');
+  await expect(links.locator('.start-service')).toHaveCount(0);
+  await expect(links.getByText('Second docs')).toBeVisible();
 });

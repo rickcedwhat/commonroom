@@ -2,8 +2,10 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { confirmAction } from './confirm.js';
+import { useDashboard, type Destination, type Service } from './dashboard';
 
 type Link = { id: string; name: string; url: string };
+type Row = Link & { imported?: boolean; service?: Service };
 type Preferences = { links: Link[]; pins: string[]; collapsed: boolean };
 type Dialog = { kind: 'edit'; link?: Link } | { kind: 'replace'; link: Link };
 
@@ -26,12 +28,13 @@ function read(raw: string | null): Preferences {
       ids.add(item.id);
       return true;
     });
-    const pins = [...new Set<string>(data.pins)].filter(id => ids.has(id)).slice(0, 2);
+    const pins = [...new Set<string>(data.pins)].filter(id => typeof id === 'string' && (ids.has(id) || id.startsWith('dashboard:'))).slice(0, 2);
     return { links, pins, collapsed: data.collapsed === true };
   } catch { return empty; }
 }
 
 const shapes = {
+  server: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h1M7 17h1',
   link: 'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
   external: 'M6 18 18 6M7 6h11v11',
   edit: 'M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4',
@@ -48,7 +51,7 @@ function Icon({ name }: { name: keyof typeof shapes }) {
 }
 
 function LinkDialog({ dialog, pinned, close, save, replace, remove }: {
-  dialog: Dialog; pinned: Link[]; close: () => void; save: (link: Link) => void;
+  dialog: Dialog; pinned: Link[]; close: () => void; save: (link: Link) => string | undefined;
   replace: (id: string) => void; remove: (link: Link) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -78,7 +81,12 @@ function LinkDialog({ dialog, pinned, close, save, replace, remove }: {
         invalid.setCustomValidity('');
         return;
       }
-      save({ id: link?.id ?? crypto.randomUUID(), name: name.value.trim(), url: url.href });
+      const problem = save({ id: link?.id ?? crypto.randomUUID(), name: name.value.trim(), url: url.href });
+      if (problem) {
+        address.setCustomValidity(problem);
+        address.reportValidity();
+        address.setCustomValidity('');
+      }
     }}>
       <h2 id="link-heading">{link ? 'Edit project link' : 'Add project link'}</h2>
       <label>Name<input required name="name" defaultValue={link?.name} maxLength={80} placeholder="Web app"/></label>
@@ -98,8 +106,31 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
     try { return localStorage.getItem(key); } catch { return null; }
   });
   const prefs = read(raw);
-  const { links, pins, collapsed } = prefs;
-  const pinned = pins.map(id => links.find(item => item.id === id)!);
+  const { links, collapsed } = prefs;
+  const { snapshot, busy, failure, start, offline } = useDashboard(project);
+  // Imported destinations are read-only. Keep the user's label and edit controls on duplicates.
+  const rows = new Map<string, Row>();
+  const identity = (href: string) => {
+    const url = new URL(href);
+    if (url.hostname === '127.0.0.1') url.hostname = 'localhost';
+    return url.href;
+  };
+  for (const link of links) rows.set(identity(link.url), link);
+  function addImported(item: Destination, service?: Service) {
+    const key = identity(item.url);
+    const existing = rows.get(key);
+    if (existing && !service) return;
+    const link = existing ?? { id: 'dashboard:' + key, name: item.name, url: item.url, imported: true };
+    rows.set(key, service ? { ...link, service } : link);
+  }
+  snapshot?.services.forEach(service => addImported(service, service));
+  snapshot?.links.forEach(link => addImported(link));
+  const all = [...rows.values()];
+  const servers = all.filter(link => link.service);
+  const shortcuts = all.filter(link => !link.service);
+  const pins = raw === null ? servers.slice(0, 2).map(link => link.id) :
+    prefs.pins.filter(id => !snapshot || offline || all.some(link => link.id === id));
+  const pinned = pins.flatMap(id => all.filter(link => link.id === id));
   const [full, setFull] = useState(false);
   const [dialog, setDialog] = useState<Dialog>();
   const host = useRef<HTMLDivElement>(null);
@@ -148,7 +179,7 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
         report('Project links changed in another window. Please try again.');
         return;
       }
-      const next = JSON.stringify({ ...prefs, ...changes });
+      const next = JSON.stringify({ ...prefs, pins, ...changes });
       localStorage.setItem(key, next);
       const commit = () => {
         setRaw(next);
@@ -169,27 +200,40 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
     }
   }
 
-  function row(link: Link) {
+  function row(link: Row) {
     const url = destination(link.url)!;
+    const service = link.service;
+    const status = !service ? undefined : offline ? 'Unknown' : busy === service.id ? 'Starting' : service.status;
+    const reachable = !status || status === 'Running' || status === 'External' || (offline && !link.imported);
     const isPinned = pins.includes(link.id);
     const pinLabel = (isPinned ? 'Unpin ' : 'Pin ') + link.name;
+    const label = <>
+      <span className="link-symbol"><Icon name={service ? "server" : "link"}/></span>
+      <span><strong>{link.name}</strong><small>{service ?
+        <><i className="server-dot" data-state={status}/>{status} · {service.port}</> :
+        url.host + (url.pathname === '/' ? '' : url.pathname)}</small></span>
+      {!full && reachable && <Icon name="external"/>}
+    </>;
     return <div key={link.id} className="project-link">
-      <a href={url.href} target="_blank" rel="noopener noreferrer" title={url.href}>
-        <span className="link-symbol"><Icon name="link"/></span>
-        <span><strong>{link.name}</strong><small>{url.host + (url.pathname === '/' ? '' : url.pathname)}</small></span>
-        {!full && <Icon name="external"/>}
-      </a>
+      {reachable ? <a href={url.href} target="_blank" rel="noopener noreferrer" title={url.href}>{label}</a> :
+        <div className="server-label" title={link.name + ' · ' + status + ' · ' + service?.port}>{label}</div>}
+      {service?.canStart && status === 'Stopped' &&
+        <button className="start-service" disabled={!!busy} aria-label={'Start ' + link.name}
+          onClick={() => start(service)}>Start</button>}
       {full && <>
-        <button title={'Edit ' + link.name} aria-label={'Edit ' + link.name}
-          onClick={() => setDialog({ kind: 'edit', link })}><Icon name="edit"/></button>
+        {!link.imported && <button title={'Edit ' + link.name} aria-label={'Edit ' + link.name}
+          onClick={() => setDialog({ kind: 'edit', link })}><Icon name="edit"/></button>}
         <button title={pinLabel} aria-label={pinLabel} aria-pressed={isPinned} onClick={() => {
           if (isPinned) write({ pins: pins.filter(id => id !== link.id) });
-          else if (pins.length === 2) setDialog({ kind: 'replace', link });
-          else write({ pins: [...pins, link.id], collapsed: false });
+          else if (pinned.length === 2) setDialog({ kind: 'replace', link });
+          else write({ pins: [...pinned.map(item => item.id), link.id], collapsed: false });
         }}><Icon name="pin"/></button>
       </>}
     </div>;
   }
+  const message = <div className="service-note" role="status">
+    {offline ? 'Dashboard unavailable' : failure}
+  </div>;
   const add = <button className="add-link" onClick={() => setDialog({ kind: 'edit' })}><Icon name="add"/>Add link</button>;
   return <div ref={host} className={full ? 'links-full' : 'links-dock'} onKeyDown={event => {
     if (event.key === 'Escape' && full && !dialog) { event.preventDefault(); setFull(false); }
@@ -197,7 +241,17 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
     {full ? <>
       <div className="links-header"><button id="back-to-files" ref={back} aria-label="Back to files" title="Back to files"
         onClick={() => setFull(false)}><Icon name="back"/></button>Project links</div>
-      <div className="links-list">{links.map(row)}{add}</div>
+      <div className="links-list">
+        {message}
+        {servers.length > 0 && <>
+          <div className="links-caption">Local servers</div>
+          {servers.map(row)}
+          {!offline && project !== 'commonroom' && servers.some(link => link.service?.status === 'Running') &&
+            <p className="service-note">Restart unavailable until the dashboard can verify port ownership.</p>}
+          <div className="links-caption">Links</div>
+        </>}
+        {shortcuts.map(row)}{add}
+      </div>
     </> : <>
       <div className="links-header">
         <button aria-expanded={!collapsed} onClick={() => write({ collapsed: !collapsed })}>
@@ -207,13 +261,20 @@ function ProjectLinks({ project, report }: { project: string; report: (text: str
           setFull(true);
         }}>View all</button>
       </div>
-      {!collapsed && (pinned.length ? pinned.map(row) : links.length ?
+      {!collapsed && (pinned.length > 0 || failure) && message}
+      {!collapsed && (pinned.length ? pinned.map(row) : all.length ?
         <small>Pin links from View all</small> : add)}
     </>}
     {dialog && <LinkDialog dialog={dialog} pinned={pinned} close={() => setDialog(undefined)}
       remove={remove} replace={id => write({ pins: pins.map(pin => pin === id ? dialog.link!.id : pin), collapsed: false })}
-      save={link => write(dialog.link ? { links: links.map(item => item.id === link.id ? link : item) }
-        : { links: [...links, link], pins: pins.length < 2 ? [...pins, link.id] : pins, collapsed: false }, viewAll.current)}/>}
+      save={link => {
+        const duplicate = all.find(item => item.id !== link.id && identity(item.url) === identity(link.url));
+        if (duplicate && !duplicate.imported) return 'This link is already saved.';
+        const nextPins = [...new Set(pins.map(id => id === duplicate?.id ? link.id : id))];
+        if (!dialog.link && nextPins.length < 2 && !nextPins.includes(link.id)) nextPins.push(link.id);
+        write({ links: dialog.link ? links.map(item => item.id === link.id ? link : item) : [...links, link],
+          pins: nextPins, collapsed: false }, viewAll.current);
+      }}/>}
   </div>;
 }
 
