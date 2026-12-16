@@ -1,3 +1,5 @@
+import { activityComparison, choices, gitComparison } from './lib/comparisons.mjs';
+import { recordText } from './lib/history.mjs';
 import { agentLinks, sharingScope, sharingSnapshot, changeSharing } from './lib/agent-links.mjs';
 import { dashboardFor, startService } from './lib/dashboard.mjs';
 import { makeAnchor } from './lib/anchors.mjs';
@@ -180,11 +182,18 @@ function moveStoredPaths(state, projectId, from, to) {
     }
   }
   for (const thread of state.threads) if (thread.projectId === projectId) thread.path = move(thread.path);
-  for (const event of state.events) if (event.projectId === projectId && event.path) event.path = move(event.path);
+  for (const event of state.events) if (event.projectId === projectId && event.path) {
+    if (event.kind === 'edit') event.originalPath ??= event.path;
+    event.path = move(event.path);
+  }
   for (const summary of state.summaries) if (summary.projectId === projectId) {
     summary.path = move(summary.path);
     if (summary.paths) summary.paths = summary.paths.map(move);
   }
+}
+async function historicalText(project, relative) {
+  try { return await readText(await safeFile(project, relative)); }
+  catch { return undefined; }
 }
 async function readText(file) {
   const bytes = await fs.readFile(file);
@@ -402,7 +411,7 @@ async function api(req, res, url) {
         const directory = data.action === 'create-directory';
         state.snapshots[store.key(project.id, directory ? `${data.path}/` : data.path)] = { hash: directory ? 'directory' : digest(''), content: directory ? undefined : '', observedAt: new Date().toISOString() };
         if (!directory) ((state.seenPaths ||= {})[project.id] ||= {})[data.path] = 'seen';
-        recordEdit(state.events, { projectId: project.id, path: data.path, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: null, afterHash: directory ? 'directory' : digest(''), changeType: directory ? 'directory' : 'create' });
+        recordText(state, { projectId: project.id, path: data.path, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: null, afterHash: directory ? 'directory' : digest(''), changeType: directory ? 'directory' : 'create' }, undefined, directory ? undefined : '');
       });
       return json(res, 201, { path: data.path, type: data.action === 'create-file' ? 'file' : 'directory' });
     }
@@ -410,10 +419,11 @@ async function api(req, res, url) {
       const { full, stat } = await projectPath(project, data.path);
       const next = await projectPath(project, data.newPath, false);
       if (data.newPath.endsWith('.lock') || data.newPath === data.path || (stat.isDirectory() && data.newPath.startsWith(`${data.path}/`))) fail(400, 'Invalid destination');
+      const original = await historicalText(project, data.path);
       await moveNoReplace(full, next, stat.isDirectory());
       try { await store.updateAtomic(state => {
         moveStoredPaths(state, project.id, data.path, data.newPath);
-        recordEdit(state.events, { projectId: project.id, path: data.newPath, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: data.path, afterHash: data.newPath, changeType: 'rename', entryType: stat.isDirectory() ? 'directory' : 'file' });
+        recordText(state, { projectId: project.id, path: data.newPath, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: data.path, afterHash: data.newPath, changeType: 'rename', entryType: stat.isDirectory() ? 'directory' : 'file' }, original, original);
       }); }
       catch (error) { await moveNoReplace(next, full, stat.isDirectory()).catch(() => {}); throw error; }
       return json(res, 200, { path: data.newPath, previousPath: data.path, type: stat.isDirectory() ? 'directory' : 'file' });
@@ -431,6 +441,7 @@ async function api(req, res, url) {
       if (data.revision !== undefined && data.revision !== (await trashRevision(full)).revision) {
         fail(409, 'This path changed. Review it before moving it to Trash.');
       }
+      const original = await historicalText(project, data.path);
       await fs.rename(full, destination);
       const metadata = pathMetadata(store.state, project.id, data.path);
       try { await fs.writeFile(`${destination}.json`, JSON.stringify({ path: data.path, type: stat.isDirectory() ? 'directory' : 'file', metadata }), { flag: 'wx', mode: 0o600 }); }
@@ -439,7 +450,7 @@ async function api(req, res, url) {
         const prefix = `${project.id}:${data.path}`;
         for (const key of Object.keys(state.snapshots)) if (key === prefix || key.startsWith(`${prefix}/`)) delete state.snapshots[key];
         for (const collection of [state.seenPaths?.[project.id], state.reviewBases?.[project.id]]) if (collection) for (const key of Object.keys(collection)) if (key === data.path || key.startsWith(`${data.path}/`)) delete collection[key];
-        recordEdit(state.events, { projectId: project.id, path: data.path, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: stat.isDirectory() ? 'directory' : 'file', afterHash: null, changeType: 'delete' });
+        recordText(state, { projectId: project.id, path: data.path, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: stat.isDirectory() ? 'directory' : 'file', afterHash: null, changeType: 'delete' }, original, undefined);
       }); }
       catch (error) { await fs.rename(destination, full); await fs.unlink(`${destination}.json`); throw error; }
       return json(res, 200, { path: data.path, type: stat.isDirectory() ? 'directory' : 'file', trashId: id });
@@ -454,11 +465,12 @@ async function api(req, res, url) {
       const target = await projectPath(project, manifest.path, false);
       const isDirectory = manifest.type === 'directory';
       await moveNoReplace(source, target, isDirectory);
+      const original = await historicalText(project, manifest.path);
       try { await store.updateAtomic(state => {
         Object.assign(state.snapshots, manifest.metadata?.snapshots || {});
         Object.assign(((state.seenPaths ||= {})[project.id] ||= {}), manifest.metadata?.seenPaths || {});
         Object.assign(((state.reviewBases ||= {})[project.id] ||= {}), manifest.metadata?.reviewBases || {});
-        recordEdit(state.events, { projectId: project.id, path: manifest.path, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: null, afterHash: isDirectory ? 'directory' : 'file', changeType: 'restore', entryType: manifest.type });
+        recordText(state, { projectId: project.id, path: manifest.path, actor: 'Cedrick', source: 'ui', sessionId: null, beforeHash: null, afterHash: isDirectory ? 'directory' : 'file', changeType: 'restore', entryType: manifest.type }, undefined, original);
       }); }
       catch (error) { await moveNoReplace(target, source, isDirectory).catch(() => {}); throw error; }
       await fs.unlink(`${source}.json`).catch(() => {});
@@ -490,6 +502,24 @@ async function api(req, res, url) {
       const hash = await store.userEdit(project.id, data.path, before, data.content, changedLines(before, data.content));
       return json(res, 200, { hash, changed: true });
     });
+  }
+  if (route === '/api/comparison' && req.method === 'GET') {
+    const project = await projectFor(projectId);
+    const mode = url.searchParams.get('mode'), id = url.searchParams.get('id') || '';
+    if (mode === 'commit' || mode === 'branch') {
+      try {
+        const result = await gitComparison(project.directory, mode, id, url.searchParams.get('parent'), ignored, async relative => {
+          await projectPath(project, relative);
+          return historicalText(project, relative);
+        });
+        return json(res, 200, result);
+      } catch { fail(422, 'Git comparison unavailable. Check the ref and parent or reopen Compare.'); }
+    }
+    const { events } = await projectActivity(project);
+    if (!mode) return json(res, 200, await choices(project.directory, store.state.sessions.filter(s => s.projectId === project.id), events));
+    if (mode !== 'session' && mode !== 'edit') fail(400, 'Unknown comparison');
+    try { return json(res, 200, activityComparison(store.state, events, mode, id)); }
+    catch { fail(404, 'These edits are no longer available.'); }
   }
   if (route === '/api/events' && req.method === 'GET') {
     const activity = await projectActivity(await projectFor(projectId));
@@ -750,8 +780,9 @@ async function api(req, res, url) {
       else {
         const previous = state.snapshots[store.key(project.id, afterHash === 'directory' ? `${data.path}/` : data.path)];
         if (!previous || previous.hash !== afterHash) {
+          const unknownBase = !previous && (!state.scannedProjects?.[project.id] || state.seenPaths?.[project.id]?.[data.path] === 'baseline');
           if (afterHash !== 'directory') store.captureReviewBase(state, project.id, data.path, !previous && state.seenPaths?.[project.id]?.[data.path] === 'pending-create');
-          recordEdit(state.events, { projectId: project.id, path: data.path, actor: session.agent, source: 'agent', sessionId: session.id, beforeHash: previous?.hash || null, afterHash, changeType: afterHash === 'directory' ? 'directory' : previous ? 'edit' : 'create', ...(afterHash !== 'directory' && (previous?.content !== undefined || !previous) ? changedLines(previous?.content || '', fileContent) : {}) });
+          recordText(state, { projectId: project.id, path: data.path, actor: session.agent, source: 'agent', sessionId: session.id, beforeHash: previous?.hash || null, afterHash, changeType: afterHash === 'directory' ? 'directory' : previous || unknownBase ? 'edit' : 'create', ...(afterHash !== 'directory' && (previous?.content !== undefined || !previous) ? changedLines(previous?.content || '', fileContent) : {}) }, previous?.content, fileContent);
           if (afterHash !== 'directory' && !pendingReviewEvents(state.events.filter(event => event.projectId === project.id), state.checkpoints[project.id]?.id, state.reviewedEvents?.[project.id]).some(event => event.path === data.path)) delete state.reviewBases[project.id][data.path];
         }
       }

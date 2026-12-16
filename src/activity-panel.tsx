@@ -1,3 +1,4 @@
+import { Comparison } from './comparison';
 import { Fragment, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ActivityEvent, Edit, SidebarResponses, Thread } from './sidebar-api';
@@ -29,6 +30,7 @@ type ActivityProps = SidebarResponses['events'] & {
   collapsed: ReadonlySet<string>;
   onFilter: (history: boolean) => void;
   onToggle: (key: string) => void;
+  language: (path: string) => string;
   onLocation: (path: string, line: number, end: number, directory: boolean) => void;
   onThread: (thread: Thread) => void;
   onReview: (action: ReviewAction) => void;
@@ -43,7 +45,7 @@ function Icon({ kind }: { kind: keyof typeof shapes }) {
   </svg>;
 }
 
-type Menu = { key: string; trigger: HTMLButtonElement; path?: string; available?: boolean };
+type Menu = { key: string; trigger: HTMLButtonElement; path?: string; available?: boolean; diff?: () => void };
 
 function ActivityMenu({ menu, model, close }: {
   menu: Menu; model: ActivityProps; close: () => void;
@@ -80,6 +82,7 @@ function ActivityMenu({ menu, model, close }: {
   return <div ref={ref} className="explorer-menu activity-menu">
     {path ? <>
       <small>{path}</small>
+      {menu.diff && <button onClick={() => { close(); menu.diff?.(); }}>View diff</button>}
       <button onClick={() => { close(); model.onCopy(path); }}>Copy path</button>
       {available && <button onClick={() => { close(); model.onReveal(path); }}>{reveal}</button>}
     </> : <>
@@ -91,6 +94,7 @@ function ActivityMenu({ menu, model, close }: {
 }
 
 function ActivityPanel({ model }: { model: ActivityProps }) {
+  const [comparison, compare] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const close = useCallback(() => setMenu(null), []);
   // A refresh can change which paths exist. Dismiss the menu and return focus
@@ -113,12 +117,12 @@ function ActivityPanel({ model }: { model: ActivityProps }) {
   }
   const threads = new Map(model.threads.map(thread => [thread.id, thread]));
 
-  function more(key: string, path?: string, available?: boolean) {
+  function more(key: string, path?: string, available?: boolean, diff?: () => void) {
     const expanded = menu?.key === key;
     const label = path ? 'Actions for ' + path : 'Agent setup';
     return <button id={path ? undefined : 'activity-help'} className="activity-more"
       aria-label={label} title={label} aria-expanded={expanded}
-      onClick={e => setMenu(expanded ? null : { key, trigger: e.currentTarget, path, available })}>•••</button>;
+      onClick={e => setMenu(expanded ? null : { key, trigger: e.currentTarget, path, available, diff })}>•••</button>;
   }
 
   function reviewButton(items: Edit[], label: string) {
@@ -138,7 +142,8 @@ function ActivityPanel({ model }: { model: ActivityProps }) {
     return <span className="line-counts">{added ? '+' + added : ''}{removed ? <> <b>−{removed}</b></> : null}</span>;
   }
 
-  function row(event: ActivityEvent, section: Section, child = false) {
+  function row(event: ActivityEvent, section: Section, group?: Edit[]) {
+    const child = !!group;
     const key = section + ':' + event.id;
     const path = 'path' in event ? event.path : undefined;
     const thread = 'threadId' in event ? threads.get(event.threadId) : undefined;
@@ -165,7 +170,9 @@ function ActivityPanel({ model }: { model: ActivityProps }) {
       data-event-id={event.id} data-section={section}>
       {action ? <button className="event-card" onClick={action} title={tooltip}>{content}</button>
         : <div className="event-card" title={tooltip}>{content}</div>}
-      {path && more(key, path, available)}
+      {path && more(key, path, available, event.kind === 'edit'
+        ? () => compare(group?.filter(item => item.path === path).map(item => item.id).join(',') || event.id)
+        : undefined)}
       {!child && <Time value={date} identity={key} />}
       {path && reviewButton(items, 'Mark all current changes in ' + path + ' reviewed')}
     </div>;
@@ -190,7 +197,7 @@ function ActivityPanel({ model }: { model: ActivityProps }) {
           {reviewButton(reviewable, 'Mark ' + event.title + ' reviewed')}
         </div>
         {open && <div className="activity-summary-files">
-          {[...files.values()].map(item => row(item, section, true))}
+          {[...files.values()].map(item => row(item, section, event.events))}
         </div>}
       </Fragment>;
     });
@@ -200,7 +207,7 @@ function ActivityPanel({ model }: { model: ActivityProps }) {
   const count = pending.size;
   const { undoId } = model;
   return <>
-    <div className="activity-toolbar"><strong>Activity</strong>
+    <div className="activity-toolbar"><button className="compare-trigger" title="Compare changes · Since review" onClick={() => compare('')}>Compare ▾</button>
       <div>
         <button id="activity-all" aria-pressed={model.showHistory} onClick={() => model.onFilter(true)}>All</button>{' '}
         <button id="activity-pending" aria-pressed={!model.showHistory} onClick={() => model.onFilter(false)}>Pending{count ? ' ' + count : ''}</button>
@@ -219,6 +226,8 @@ function ActivityPanel({ model }: { model: ActivityProps }) {
       </> : <div className="empty-panel">You’re caught up.</div>}
       {history.length > 0 && <><div className="activity-section">History</div>{list(history, 'history')}</>}
     </div>
+    {comparison !== null && <Comparison project={model.project} edits={comparison} language={model.language}
+      paths={paths} close={() => compare(null)} open={path => model.onLocation(path, 1, 1, false)} />}
     {menu && <ActivityMenu menu={menu} model={model} close={close} />}
   </>;
 }

@@ -86,12 +86,12 @@ const test = base.extend({
       if (seedActivity) await expect(page.locator('.activity-summary')).toBeVisible();
       else if (!seedTree) await expect(page.locator('.activity-list')).toContainText('You’re caught up.');
       // Add context from a second client so the normal poll sees a changed snapshot.
-      await use(async () => {
+      await use(Object.assign(async () => {
         const response = await page.request.post(origin + '/api/context', {
           data: { project: projectId, title: 'Decision', text: 'Keep this.' },
         });
         expect(response.status()).toBe(201);
-      });
+      }, { directory }));
     } finally {
       if (child?.pid && child.exitCode === null && child.signalCode === null) {
         const exited = once(child, 'exit');
@@ -1069,4 +1069,30 @@ test.describe('File tab keyboard navigation', () => {
     await input.press('ArrowRight');
     expect(await input.evaluate(el => el.selectionStart)).toBe(1);
   });
+});
+
+test('compare an Activity edit and its session without reviewing or changing the editor', async ({ page, workspace }) => {
+  const origin = new URL(page.url()).origin;
+  const { session } = await (await page.request.post(origin + '/api/agent/session', {
+    data: { project: 'fixture', agent: 'Codex', summary: 'Enable flag' },
+  })).json();
+  const row = page.locator('.event-row[data-section="review"]').first();
+  await writeFile(join(workspace.directory, 'demo.ts'), 'const ready = false;\n');
+  const change = await page.request.post(origin + '/api/agent/change', { data: { sessionId: session.id, path: 'demo.ts' } });
+  expect(change.ok()).toBe(true);
+  await page.reload();
+  await row.hover();
+  await row.locator('.activity-more').click();
+  await page.getByText('View diff', { exact: true }).click();
+  const modal = page.getByRole('dialog', { name: 'Compare changes' });
+  await expect(modal.getByLabel('Next hunk')).toBeVisible();
+  await expect(modal.locator('.original .view-lines')).toContainText('true');
+  await expect(modal.locator('.modified .view-lines')).toContainText('false');
+  await page.keyboard.press('Escape');
+  await page.locator('.compare-trigger').click();
+  await modal.getByLabel('Compare by').selectOption('session');
+  await expect(modal.getByLabel('Next hunk')).toBeVisible();
+  await modal.getByLabel('Compare by').selectOption('checkpoint');
+  await expect(modal).toHaveCount(0);
+  await expect(row).toBeVisible();
 });

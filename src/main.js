@@ -1400,7 +1400,7 @@ function renderActivity() {
       else collapsedActivity.add(key);
       renderActivity();
     },
-    onLocation: openActivityLocation,
+    language: fileLanguage, onLocation: openActivityLocation,
     onThread: openThread,
     onReview: action => reviewActivity(project, action),
     onSetup: copyAgentSetup,
