@@ -1,7 +1,7 @@
 import { test as base, expect } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sharingScope } from '../lib/agent-links.mjs';
@@ -1420,4 +1420,30 @@ test('standalone semantic checks remain available without a tsconfig', async ({ 
   await page.goto(new URL('/?project=fixture&file=standalone.ts', page.url()).href);
   expect((await (await response).json()).markers).toBeNull();
   await expect(page.locator('#editor .squiggly-error')).toHaveCount(1);
+});
+
+for (const extension of ['mts', 'cts']) test('linked config and file checkout drive .' + extension + ' diagnostics', async ({ page, workspace }) => {
+  const path = 'linked.' + extension;
+  await writeFile(join(workspace.directory, 'config.json'), '{"compilerOptions":{"strict":true}}');
+  await symlink('config.json', join(workspace.directory, 'tsconfig.json'));
+  await writeFile(join(workspace.directory, path), 'const value: string = null;');
+  // Simulate a stale startup catalog. The file response identifies the actual checkout.
+  await page.route('**/api/projects', async route => {
+    const data = await (await route.fetch()).json();
+    data.projects.find(p => p.id === 'fixture').linkScope = 'stale';
+    await route.fulfill({ json: data });
+  });
+  const checked = page.waitForResponse(r => r.url().endsWith('/api/diagnostics') &&
+    r.request().postDataJSON().path === path);
+  await page.goto(new URL('/?project=fixture&file=' + path, page.url()).href);
+  expect((await (await checked).json()).markers.map(m => m.code)).toEqual([2322]);
+  await expect(page.locator('#editor .squiggly-error')).toHaveCount(1);
+});
+
+test('polling another checkout cannot replace an open buffer', async ({ page, workspace }) => {
+  const route = '**/api/file?*path=demo.ts';
+  await page.route(route, r => r.fulfill({ json: { path: 'demo.ts', checkout: 'replacement', content: 'const other = true;', hash: 'other' } }));
+  await page.waitForResponse(r => r.url().includes('/api/file?') && r.url().includes('path=demo.ts'));
+  await page.waitForResponse(r => r.url().includes('/api/file?') && r.url().includes('path=demo.ts'));
+  await expect(page.locator('#editor .view-line').first()).toContainText('ready');
 });

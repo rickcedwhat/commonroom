@@ -52,7 +52,7 @@ const api = async (url, options = {}) => {
 };
 const projectQuery = () => `project=${encodeURIComponent(state.project)}`;
 const fileQuery = file => `${projectQuery()}&path=${encodeURIComponent(file)}`;
-const fileLanguage = file => ({ ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json', py: 'python', md: 'markdown', css: 'css', html: 'html', mjs: 'javascript' })[file.split('.').pop()] || 'plaintext';
+const fileLanguage = file => ({ ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json', py: 'python', md: 'markdown', css: 'css', html: 'html', mjs: 'javascript' })[file.split('.').pop()] || 'plaintext';
 const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif']);
 const unsupportedMediaExtensions = new Set(['bmp', 'tif', 'tiff', 'ico', 'heic', 'pdf', 'mp3', 'wav', 'ogg', 'mp4', 'mov', 'webm']);
 const fileExtension = file => { const name = file.split('/').at(-1), dot = name.lastIndexOf('.'); return dot > 0 ? name.slice(dot + 1).toLowerCase() : ''; };
@@ -103,7 +103,7 @@ const editor = monaco.editor.create($('#editor'), {
   padding: { top: 14, bottom: 14 }, wordWrap: 'off',
 });
 installDiagnostics(editor, () => ({
-  project: state.project, path: state.file, checkout: state.projects.find(p => p.id === state.project)?.linkScope,
+  project: state.project, path: state.file, checkout: activeTab()?.checkout,
 }), api);
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => monaco.editor.setTheme(e.matches ? 'vs-dark' : 'vs'));
 
@@ -263,15 +263,17 @@ const recovery = recoveryDialog({
     resultFailed = false;
   },
   async read(item) {
-    let response;
+    let response, tab;
     try { response = await api('/api/file?' + new URLSearchParams({ project: item.project, path: item.path })); }
-    finally { checkTarget(item); }
+    finally { tab = checkTarget(item); }
+    if (tab?.model && tab.checkout !== response.checkout) throw new Error('Project checkout changed. Reload before recovery.');
+    item.checkout = response.checkout;
     return response;
   },
   write(item, content, baseHash) {
     checkTarget(item);
     if (item.id && storageGet(item.id) !== item.raw) throw new Error('Draft changed in another window. Refresh before saving.');
-    return api('/api/file', { method: 'PUT', body: JSON.stringify({ project: item.project, path: item.path, content, baseHash }) });
+    return api('/api/file', { method: 'PUT', body: JSON.stringify({ project: item.project, path: item.path, content, baseHash, checkout: item.checkout }) });
   },
   async applied(item, content, hash) {
     if (state.project !== item.project) return;
@@ -978,6 +980,7 @@ async function openFile(file, line = null, preserveFocus = false) {
       const data = await (tab.loadPromise ||= api(`/api/file?${fileQuery(file)}`));
       if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
       if (!tab.model) tab.model = monaco.editor.createModel(data.content, fileLanguage(file), monaco.Uri.parse(`commonroom:///${state.project}/${file}`));
+      tab.checkout = data.checkout;
       tab.hash = data.hash; tab.savedContent = data.content; tab.conflict = false;
       tab.loadPromise = null;
     }
@@ -1024,7 +1027,7 @@ async function saveFile() {
   const projectId = state.project, file = state.file, tab = activeTab(), removalVersion = tab?.removalVersion || 0;
   tab.writing = state.saving = true; $('#save-state').textContent = 'Saving…';
   try {
-    const result = await api('/api/file', { method: 'PUT', body: JSON.stringify({ project: projectId, path: file, content, baseHash: state.hash }) });
+    const result = await api('/api/file', { method: 'PUT', body: JSON.stringify({ project: projectId, path: file, content, checkout: tab.checkout, baseHash: state.hash }) });
     if (projectId !== state.project || file !== state.file || activeTab() !== tab || (tab?.removalVersion || 0) !== removalVersion) return false;
     state.hash = result.hash; state.savedContent = content; $('#save-state').textContent = tab.model.getValue() === content ? 'Saved' : 'Editing';
     tab.hash = result.hash; tab.savedContent = content; tab.conflict = false;
@@ -1776,7 +1779,7 @@ async function pollWorkspace() {
     const file = await api(`/api/file?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(tab.path)}`);
     if (projectId !== state.project || activeTab() !== tab || editor.getModel() !== model
       || tab.writing || recovery.open || tab.hash !== requestedHash || tab.savedContent !== requestedContent || model.getValue() !== requestedContent) return;
-    if (file.hash === requestedHash) return;
+    if (file.checkout !== tab.checkout || file.hash === requestedHash) return;
     state.loading = true;
     try { model.setValue(file.content); } finally { state.loading = false; }
     state.hash = file.hash; state.savedContent = file.content; state.conflict = false;

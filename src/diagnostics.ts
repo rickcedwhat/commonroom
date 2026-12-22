@@ -29,6 +29,7 @@ export function installDiagnostics(editor: monaco.editor.IStandaloneCodeEditor, 
     // Avoid flashing standalone resolution errors while checking the project.
     if (switched) projectChecks(true);
     const current = target();
+    if (!current.checkout) return projectChecks(false);
     const version = model.getVersionId();
     request = new AbortController();
     const { signal } = request;
@@ -42,7 +43,8 @@ export function installDiagnostics(editor: monaco.editor.IStandaloneCodeEditor, 
         if (!signal.aborted) console.warn('Using standalone TypeScript diagnostics', error);
       }
       if (signal.aborted || model.isDisposed() || editor.getModel() !== model ||
-          version !== model.getVersionId() || current.project !== target().project || current.path !== target().path) return;
+          version !== model.getVersionId() || current.project !== target().project || current.path !== target().path ||
+          current.checkout !== target().checkout) return;
       projectChecks(markers !== null);
       if (!markers) return;
       monaco.editor.setModelMarkers(model, owner, markers.map(({ start, length, code, message }) => ({

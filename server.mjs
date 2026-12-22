@@ -522,15 +522,18 @@ async function api(req, res, url) {
     return withProjectLock(project.id, async () => {
     const relative = url.searchParams.get('path');
     if (!store.state.snapshots[store.key(project.id, relative)]) await scanProject(project, await projectTree(project));
-    const content = await readText(await safeFile(project, relative));
+    const directory = await fs.realpath(project.directory);
+    if (sharingScope(project, directory) !== project.checkout) fail(409, 'Project checkout changed');
+    const content = await readText(await safeFile({ ...project, directory }, relative));
     const hash = await store.observe(project.id, relative, content, undefined, null, false, project.checkout);
-    return json(res, 200, { path: relative, content, hash });
+    return json(res, 200, { path: relative, content, hash, checkout: project.checkout });
     });
   }
   if (route === '/api/file' && req.method === 'PUT') {
     const data = await body(req);
     const project = await projectFor(data.project);
     return withProjectLock(project.id, async () => {
+      if (data.checkout !== undefined && data.checkout !== project.checkout) fail(409, 'Project checkout changed');
       const full = await safeFile(project, data.path);
       if (typeof data.content !== 'string' || typeof data.baseHash !== 'string') fail(400, 'Content and baseHash required');
       const before = await readText(full);
