@@ -13,6 +13,8 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 
 ## Editing and comments
 
+- For TypeScript files, Commonroom checks the active buffer against the nearest `tsconfig.json` inside the project. It uses Commonroom’s TypeScript version and reads other files and installed declarations from disk. Reopen the tab or edit the file to recheck after a dependency or config change. Dependencies outside the checkout, including external symlink targets, are unavailable. Without a config or if the local check fails, Monaco provides standalone diagnostics. Completions still come from Monaco.
+
 - With a file tab focused, Left and Right move between tabs in display order, including pinned files. Home and End jump to the first and last tabs. Enter or Space opens the focused file. Shift+F10 opens the menu for a file tab or Explorer row. Escape returns focus to the source.
 - In narrow windows, hover the project picker or focus it with the keyboard to see the full project name.
 - Use the arrow keys in Explorer to navigate visible rows, expand folders or move to a parent. Press Enter to open a file. Blue dots mark files pending review. Folder counts show distinct pending paths.
