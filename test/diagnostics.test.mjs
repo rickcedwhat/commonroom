@@ -33,6 +33,24 @@ test('project diagnostics use inherited options, local types and unsaved content
   assert.equal(content.slice(markers[0].start, markers[0].start + markers[0].length), 'wrong');
 });
 
+test('TS18003 keeps path aliases and strict checks for the explicitly opened file', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'commonroom-no-inputs-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'app.ts');
+  const config = join(root, 'tsconfig.json');
+  const content = "import { value } from '@data';\nconst wrong: typeof value = null;";
+  await writeFile(file, content);
+  await writeFile(join(root, 'data.ts'), 'export const value: string = "ok";');
+  const options = {
+    include: ['empty/**/*.ts'],
+    compilerOptions: { strict: true, paths: { '@data': ['./data.ts'] } },
+  };
+  await writeFile(config, JSON.stringify(options));
+  assert.deepEqual(checkFile({ root, file, config, content }).map(m => m.code), [2322]);
+  await writeFile(config, JSON.stringify({ ...options, extends: './missing.json' }));
+  assert.throws(() => checkFile({ root, file, config, content }), /Invalid project configuration/);
+});
+
 test('linked declarations participate in globs and broken inherited configs fail closed', async t => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'commonroom-linked-')));
   t.after(() => rm(temp, { recursive: true, force: true }));
