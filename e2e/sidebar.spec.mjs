@@ -480,6 +480,30 @@ test('delete a comment without deleting replies, then delete a resolved discussi
   await expect(page.locator('[data-event-id="msg-1"] button.event-card')).toHaveCount(0);
 });
 
+test('a changed poll preserves confirmation focus and the draft beneath it at 240px', async ({ page, workspace }) => {
+  await page.locator('#side-panel').evaluate(el => el.style.setProperty('width', '240px', 'important'));
+  await page.getByRole('tab', { name: 'Threads' }).click();
+  await page.locator('.thread-card').click();
+  const draft = page.locator('#reply-input');
+  await draft.fill('Please check this');
+  await draft.evaluate(el => el.setSelectionRange(7, 12));
+  const trigger = page.locator('.delete-thread');
+  await trigger.focus();
+  await trigger.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Delete thread?' });
+  const cancel = dialog.getByRole('button', { name: 'Cancel' });
+  await expect(cancel).toBeFocused();
+  const original = await cancel.elementHandle();
+  await workspace();
+  await page.waitForResponse(async r => r.url().includes('/api/context?') && (await r.json()).notes.length > 0);
+  await page.waitForResponse(r => r.url().includes('/api/context?'));
+  expect(await original.evaluate(el => el === document.activeElement)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await expect(draft).toHaveValue('Please check this');
+  expect(await draft.evaluate(el => [el.selectionStart, el.selectionEnd])).toEqual([7, 12]);
+});
+
 test('a concurrent reply invalidates the thread confirmation', async ({ page, workspace }) => {
   await page.locator('#activity-all').click();
   await page.locator('[data-event-id="msg-1"] .event-card').click();
@@ -1269,6 +1293,8 @@ test.describe('Keyboard review', () => {
     await page.keyboard.press('End');
     await page.keyboard.type(' // r c');
     await expect(page.locator('#editor .view-line').first()).toContainText('r c');
+    // The previous render can still have an enabled button before autosave starts.
+    await expect(panel).toContainText('Includes your saved edits');
     await expect(panel.getByLabel('Mark file reviewed')).toBeEnabled();
     expect(writes).toHaveLength(0);
     await page.keyboard.press('ControlOrMeta+Alt+y');

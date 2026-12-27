@@ -1,7 +1,6 @@
-import { confirmAction } from './confirm.js';
 import { mergePlan, mergeResult } from '../lib/merge.mjs';
 
-export function recoveryDialog({ monaco, language, read, write, applied, discard, remember, forget, isCurrent }) {
+export function recoveryDialog({ confirmAction, monaco, language, read, write, applied, discard, remember, forget, isCurrent }) {
   const dialog = document.createElement('dialog');
   dialog.className = 'recovery';
   dialog.setAttribute('aria-labelledby', 'recovery-heading');

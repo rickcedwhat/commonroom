@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { AgentLinks, invalidateLink, withCurrentLinks } from './agent-links';
-import { confirmAction } from './confirm.js';
+import type { ConfirmAction } from './workspace-feedback';
 import { useDashboard, type Destination, type Service } from './dashboard';
 
 type Link = { id: string; name: string; url: string };
@@ -107,7 +107,7 @@ function LinkDialog({ dialog, pinned, close, save, replace, remove }: {
   </dialog>;
 }
 
-function ProjectLinks({ project, scope, report }: { project: string; scope: string; report: (text: string) => void }) {
+function ProjectLinks({ project, scope, report, confirmAction }: { confirmAction: ConfirmAction; project: string; scope: string; report: (text: string) => void }) {
   const key = 'commonroom-checkout-links:' + scope;
   const [raw, setRaw] = useState(() => {
     try { return localStorage.getItem(key); } catch { return null; }
@@ -314,7 +314,7 @@ function ProjectLinks({ project, scope, report }: { project: string; scope: stri
   </div>;
 }
 
-export function mountProjectLinks(container: HTMLElement, report: (message: string) => void) {
+export function mountProjectLinks(container: HTMLElement, confirmAction: ConfirmAction, report: (message: string) => void) {
   const root = createRoot(container);
   let mounted: string | undefined;
   return (project: string, scope?: string) => {
@@ -334,7 +334,7 @@ export function mountProjectLinks(container: HTMLElement, report: (message: stri
           localStorage.removeItem(legacy);
         }
       } catch { report('Could not load saved links in this browser.'); }
-      root.render(<ProjectLinks key={scope} project={project} scope={scope} report={report}/>);
+      root.render(<ProjectLinks key={scope} project={project} scope={scope} report={report} confirmAction={confirmAction}/>);
     });
   };
 }
