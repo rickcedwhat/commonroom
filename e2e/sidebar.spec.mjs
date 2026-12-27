@@ -1591,3 +1591,113 @@ test('search respects BOM columns, clicked matches and unsupported media', async
   await input.press('ArrowUp');
   await expect(hits.first()).toHaveAttribute('aria-current', 'true');
 });
+
+test('late comparison responses cannot reopen cancelled recovery or replace an edited merge', async ({ page, workspace }) => {
+  await writeFile(join(workspace.directory, 'other.ts'), 'const n = 1;');
+  await page.evaluate(() => localStorage.setItem('commonroom-draft:other:another', JSON.stringify({
+    project: 'fixture', path: 'other.ts', base: 'const n = 1;', content: 'const n = 2;', time: Date.now(),
+  })));
+  await page.reload();
+  await expect(page.locator('#editor .view-line').first()).toContainText('ready');
+  await page.route('**/api/file', route => route.request().postDataJSON().path === 'demo.ts'
+    ? route.fulfill({ status: 409, json: { error: 'Changed' } }) : route.continue());
+  await page.locator('#editor .view-line').first().click();
+  await page.keyboard.type('unsaved');
+  const compare = page.locator('#compare');
+  await expect(compare).toBeVisible();
+  const dialog = page.locator('dialog.recovery');
+  for (const cancel of [true, false]) {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const pattern = '**/api/file?*path=demo.ts';
+    await page.route(pattern, async route => {
+      await gate;
+      if (cancel) await route.fulfill({ status: 404, json: { error: 'Gone' } });
+      else await route.continue();
+    }, { times: 1 });
+    const started = page.waitForRequest(pattern);
+    await compare.click();
+    await started;
+    await page.locator('#recover').click();
+    if (cancel) {
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      release();
+      await expect(compare).toBeEnabled();
+      await expect(dialog).toHaveCount(0);
+      continue;
+    }
+    await dialog.getByText('Restore & compare').click();
+    const line = dialog.locator('.modified-in-monaco-diff-editor .view-line').first();
+    await line.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' // manual');
+    const editor = await dialog.locator('.merge-editor').elementHandle();
+    release();
+    await expect(compare).toBeEnabled();
+    expect(await editor.evaluate(el => el.isConnected)).toBe(true);
+    await expect(line).toContainText('manual');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.locator('dialog.confirmation')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await line.click();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(line).not.toContainText('manual');
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(line).toContainText('manual');
+    await dialog.getByText('Save result').click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('#editor .view-line').first()).toContainText('manual');
+    expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('commonroom-draft:') && k.includes('other.ts')))).toEqual([]);
+  }
+});
+
+test('merge choices carry manual edits across another disk write and save once', async ({ page, workspace }) => {
+  await page.evaluate(() => localStorage.setItem('commonroom-draft:other:demo', JSON.stringify({
+    project: 'fixture', path: 'demo.ts', time: Date.now(), base: 'const ready = null;\n', content: 'const ready = false;\n',
+  })));
+  await page.reload();
+  await page.locator('#recover').click();
+  const dialog = page.locator('dialog.recovery');
+  await dialog.getByText('Restore & compare').click();
+  await expect(dialog.getByText('Edit result')).toBeDisabled();
+  await dialog.getByText('Use mine').click();
+  await dialog.getByText('Edit result').click();
+  const lines = dialog.locator('.modified-in-monaco-diff-editor .view-line');
+  await lines.first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' // manual');
+  await writeFile(join(workspace.directory, 'demo.ts'), 'const ready = true;\n// disk\n');
+  const save = dialog.getByText('Save result');
+  await save.click();
+  await expect(dialog.getByRole('status')).toContainText('Disk changed again');
+  await expect(lines.first()).toContainText('manual');
+  await expect(lines.nth(1)).toContainText('disk');
+  const writes = [];
+  page.on('request', req => { if (req.method() === 'PUT') writes.push(req.postDataJSON()); });
+  await save.evaluate(button => { button.click(); button.click(); });
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('#editor .view-line').first()).toContainText('manual');
+  expect(writes.map(w => w.content)).toEqual(['const ready = false; // manual\n// disk\n']);
+});
+
+test('missing draft downloads preserve the original text and keep the draft', async ({ page, workspace }) => {
+  const key = 'commonroom-draft:other:missing';
+  const content = 'const title = "résumé";\n';
+  await page.evaluate(({ key, content }) => localStorage.setItem(key, JSON.stringify({
+    project: 'fixture', path: 'missing.ts', time: Date.now(), base: '', content,
+  })), { key, content });
+  await page.reload();
+  await page.locator('#recover').click();
+  const dialog = page.locator('dialog.recovery');
+  await dialog.getByText('Restore & compare').click();
+  await expect(dialog.getByRole('status')).toContainText('File missing on disk');
+  const downloading = page.waitForEvent('download');
+  await dialog.getByText('Download copy').click();
+  const copy = await downloading;
+  expect(copy.suggestedFilename()).toBe('missing.ts');
+  const { readFile } = await import('node:fs/promises');
+  expect(await readFile(await copy.path(), 'utf8')).toBe(content);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).content, key)).toBe(content);
+});

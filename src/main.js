@@ -12,7 +12,7 @@ import { folderChain, installBreadcrumbs } from './explorer.js';
 import { mountFileTabs } from './file-tabs';
 import { installTabMenu, revealActiveTab } from './tabs.js';
 import { draftStore } from './drafts.js';
-import { recoveryDialog } from './recovery.js';
+import { recoveryDialog } from './recovery';
 import { isAgentReply, pendingRequest, panelDrafts } from './threads.js';
 import * as monaco from 'monaco-editor';
 import EditorWorker from '../node_modules/monaco-editor/esm/vs/editor/editor.worker.js?worker';
@@ -91,7 +91,7 @@ $('#app').innerHTML = `
       <div id="panel-resizer" class="pane-resizer" role="separator" aria-label="Resize side panel" aria-orientation="vertical" tabindex="0"></div>
       <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs" role="tablist" aria-label="Side panel"></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content" tabindex="0" role="tabpanel" aria-labelledby="panel-tab-activity"></div></aside>
     </div>
-  </div><dialog id="quick-open" aria-label="Quick Open"></dialog>`;
+  </div><div id="recovery-root"></div><dialog id="quick-open" aria-label="Quick Open"></dialog>`;
 
 const renderPanelTabs = mountPanelTabs($('.panel-tabs'), panel => {
   state.activeThread = null;
@@ -253,8 +253,9 @@ function checkTarget(item) {
   }
   return tab;
 }
-const recovery = recoveryDialog({
+const recovery = recoveryDialog($('#recovery-root'), {
   confirmAction,
+  reportError: message => notice(message, 'error'),
   monaco, language: fileLanguage, discard: discardRecovery, isCurrent: item => state.project === item.project,
   remember(item, disk, content) {
     resultFailed = !results.save({ project: item.project, path: item.path, base: disk.content, hash: disk.hash, content, merge: true });
