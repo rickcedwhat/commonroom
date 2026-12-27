@@ -1,3 +1,4 @@
+import { mountSearch } from './search';
 import { installDiagnostics } from './diagnostics';
 import { mountContext } from './context-panel.tsx';
 import { confirmAction } from './confirm.js';
@@ -72,7 +73,13 @@ $('#app').innerHTML = `
       <button id="questions-shortcut" class="top-action" type="button"><span id="question-count" title="Project questions">Questions</span></button>
     </header>
     <div class="work-area">
-      <aside class="explorer"><div class="explorer-head"><span>Explorer</span><span class="explorer-head-actions"><button id="collapse-folders" disabled type="button" aria-label="Collapse All" title="Collapse All"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><path d="M2 11V2h9"/><rect x="5" y="5" width="9" height="9" rx="1"/><path d="M7 9.5h5"/></svg></button><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div><form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div class="tree-heading"><span id="tree-project"></span><span id="file-count"></span></div><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="project-links"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
+      <aside class="explorer"><div class="explorer-head"><span>Explorer</span><span class="explorer-head-actions"><button id="collapse-folders" disabled type="button" aria-label="Collapse All" title="Collapse All"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><path d="M2 11V2h9"/><rect x="5" y="5" width="9" height="9" rx="1"/><path d="M7 9.5h5"/></svg></button><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div>
+        <div id="search-tools">
+          <button id="find-file" title="Quick Open (Cmd/Ctrl+P)"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6.5" cy="6.5" r="5"/><path d="m10 10 5 5"/></svg>Quick Open</button>
+          <button id="find-project" title="Search saved files (Cmd/Ctrl+Shift+F)">Search</button>
+        </div>
+        <div id="search-panel"></div>
+        <form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div class="tree-heading"><span id="tree-project"></span><span id="file-count"></span></div><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="project-links"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
       <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
       <main class="main-area">
         <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
@@ -86,7 +93,7 @@ $('#app').innerHTML = `
       <div id="panel-resizer" class="pane-resizer" role="separator" aria-label="Resize side panel" aria-orientation="vertical" tabindex="0"></div>
       <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs" role="tablist" aria-label="Side panel"></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content" tabindex="0" role="tabpanel" aria-labelledby="panel-tab-activity"></div></aside>
     </div>
-  </div>`;
+  </div><dialog id="quick-open" aria-label="Quick Open"></dialog>`;
 
 const renderPanelTabs = mountPanelTabs($('.panel-tabs'), panel => {
   state.activeThread = null;
@@ -1210,6 +1217,7 @@ $('#project-select').onchange = async e => {
   clearTimeout(state.saveTimer);
   if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile();
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
+  projectSearch.reset();
   updateProjectName();
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
@@ -1401,6 +1409,31 @@ installTabMenu($('#file-tabs'), {
 });
 $('#file-tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]')?.dataset.closeTab; if (close) { closeTab(close); return; } const file = e.target.closest('[data-tab]')?.dataset.tab; if (file) openFile(file); });
 $('#files-toggle').onclick = () => $('.explorer').classList.toggle('mobile-open');
+const projectSearch = mountSearch($('#search-panel'), $('#quick-open'), {
+  prepare() { closeExplorerMenu(); },
+  focusEditor() { if (activeTab()) focusFile(activeTab()); else $('#find-file').focus(); },
+  search(mode, query, signal) {
+    const project = state.project, checkout = state.projects.find(p => p.id === project)?.linkScope;
+    return api('/api/search', { method: 'POST', signal, body: JSON.stringify({ project, checkout, mode, query }) });
+  },
+  async open({ path, line, column, match }) {
+    $('.explorer').classList.remove('mobile-open');
+    const project = state.project, request = state.openRequestId + 1;
+    await openFile(path, line);
+    if (!line || project !== state.project || state.openRequestId !== request || state.file !== path) return;
+    const model = editor.getModel();
+    if (!model || model !== activeTab()?.model) return;
+    const range = new monaco.Range(line, column, line, column + match.length);
+    if (line > model.getLineCount() || model.getValueInRange(range) !== match) {
+      notice('This saved match changed. Search again after saving.');
+      return;
+    }
+    editor.setSelection(range);
+    editor.revealRangeInCenter(range);
+  },
+});
+$('#find-file').onclick = projectSearch.quick;
+$('#find-project').onclick = projectSearch.search;
 installTimes($('#panel-content'));
 async function copyAgentSetup() {
   const directory = state.projects.find(p => p.id === state.project)?.directory || state.project;

@@ -1,5 +1,7 @@
+import { isUtf8 } from 'node:buffer';
 import { readContext, changeContext } from './lib/context.mjs';
 import { diagnostics } from './lib/diagnostics.mjs';
+import { searchProject } from './lib/search.mjs';
 import { normalizeReportPath, projectSessions, reconcileSessions, reportFile } from './lib/sessions.mjs';
 import { activityComparison, choices, gitComparison } from './lib/comparisons.mjs';
 import { recordText } from './lib/history.mjs';
@@ -195,6 +197,21 @@ function moveStoredPaths(state, project, from, to) {
     summary.path = move(summary.path);
     if (summary.paths) summary.paths = summary.paths.map(move);
   }
+}
+async function searchText(project, relative) {
+  if (imageType(relative)) return;
+  try {
+    const { full, stat } = await projectPath(project, relative);
+    if (!stat.isFile() || stat.size > 1_000_000) return;
+    const handle = await fs.open(full, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    try {
+      const opened = await handle.stat();
+      if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== stat.size ||
+          await fs.realpath(full) !== full) return;
+      const { bytes, exceeded } = await readLimitedBytes(handle, stat.size);
+      if (!exceeded && !bytes.includes(0) && isUtf8(bytes)) return bytes.toString('utf8');
+    } finally { await handle.close(); }
+  } catch { /* Skip inaccessible files and files removed during the scan. */ }
 }
 async function historicalText(project, relative) {
   try { return await readText(await safeFile(project, relative)); }
@@ -412,6 +429,18 @@ async function api(req, res, url) {
     const bytes = image.bytes;
     res.writeHead(200, { 'Content-Type': image.mime, 'Content-Length': bytes.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Content-Disposition': 'inline' });
     return res.end(bytes);
+  }
+  if (route === '/api/search' && req.method === 'POST') {
+    const { project: id, checkout, query, mode } = await body(req);
+    if (!['files', 'text'].includes(mode) || typeof query !== 'string' || query.length > 256 ||
+        /[\r\n]/.test(query) || (mode === 'text' && !query)) fail(400, 'Invalid search');
+    const project = await projectFor(id);
+    project.directory = await fs.realpath(project.directory);
+    if (checkout !== sharingScope(project, project.directory)) fail(409, 'Project changed. Reload before searching.');
+    const nodes = await projectTree(project);
+    const matches = await searchProject(nodes, mode, query, file => searchText(project, file), () => res.destroyed);
+    if (!res.destroyed) return json(res, 200, matches);
+    return;
   }
   if (route === '/api/tree' && req.method === 'GET') {
     const project = await projectFor(projectId);

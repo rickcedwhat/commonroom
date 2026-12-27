@@ -23,7 +23,7 @@ const types = new Map([
   ['svg', '◇'], ['png', '◇'], ['jpg', '◇'], ['webp', '◇'],
 ]);
 
-function FileIcon({ name }: { name: string }) {
+export function FileIcon({ name }: { name: string }) {
   const type = types.get(name.split('.').pop()!.toLowerCase());
   return <span aria-hidden="true" className="file-type" data-type={type}>{type ??
     <svg viewBox="0 0 16 16"><path d="M3 1.5h6l4 4v9H3zM9 2v4h4"/></svg>}</span>;
