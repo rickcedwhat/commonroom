@@ -26,3 +26,20 @@ test('search bounds snippets and results and stops on cancellation', async () =>
   await searchProject(tree, 'text', 'abc', async () => { reads++; return ''; }, () => reads > 0);
   assert.equal(reads, 1);
 });
+
+test('cancelling a directory walk stops before the next subtree and ignore filtering', async t => {
+  const { default: fs } = await import('node:fs/promises');
+  const { projectTree } = await import('../lib/project-tree.mjs');
+  const controller = new AbortController();
+  const visited = [];
+  t.mock.method(fs, 'readdir', async dir => {
+    visited.push(dir);
+    if (visited.length === 1) return ['a', 'b'].map(name => ({
+      name, isDirectory: () => true, isSymbolicLink: () => false,
+    }));
+    controller.abort();
+    return [];
+  });
+  await assert.rejects(projectTree({ directory: '/fixture' }, controller.signal), { name: 'AbortError' });
+  assert.deepEqual(visited, ['/fixture', '/fixture/a']);
+});

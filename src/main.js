@@ -1,3 +1,4 @@
+import { isUnsupportedMedia, fileExtension } from '../lib/media.mjs';
 import { mountSearch } from './search';
 import { installDiagnostics } from './diagnostics';
 import { mountContext } from './context-panel.tsx';
@@ -55,10 +56,7 @@ const projectQuery = () => `project=${encodeURIComponent(state.project)}`;
 const fileQuery = file => `${projectQuery()}&path=${encodeURIComponent(file)}`;
 const fileLanguage = file => ({ ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json', py: 'python', md: 'markdown', css: 'css', html: 'html', mjs: 'javascript' })[file.split('.').pop()] || 'plaintext';
 const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif']);
-const unsupportedMediaExtensions = new Set(['bmp', 'tif', 'tiff', 'ico', 'heic', 'pdf', 'mp3', 'wav', 'ogg', 'mp4', 'mov', 'webm']);
-const fileExtension = file => { const name = file.split('/').at(-1), dot = name.lastIndexOf('.'); return dot > 0 ? name.slice(dot + 1).toLowerCase() : ''; };
 const isImageFile = file => imageExtensions.has(fileExtension(file));
-const isUnsupportedMedia = file => unsupportedMediaExtensions.has(fileExtension(file));
 const mediaUrl = file => `/api/media?project=${encodeURIComponent(state.project)}&path=${encodeURIComponent(file)}`;
 
 $('#app').innerHTML = `

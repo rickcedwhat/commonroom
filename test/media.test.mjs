@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { readLimitedBytes } from '../lib/media.mjs';
+import { fileExtension, isUnsupportedMedia, readLimitedBytes } from '../lib/media.mjs';
 
 test('media read stops after the first byte beyond the limit', async () => {
   const content = Buffer.from('123456789abcdef');
@@ -21,13 +17,11 @@ test('media read stops after the first byte beyond the limit', async () => {
   assert.deepEqual(positions, [0, 3, 6]);
 });
 
-test('extensionless media names remain editable text candidates', async () => {
-  const source = await fs.readFile(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/main.js'), 'utf8');
-  const start = source.indexOf('const fileExtension =');
-  const end = source.indexOf('const isImageFile =', start);
-  assert.ok(start >= 0 && end > start);
-  const extension = vm.runInNewContext(`${source.slice(start, end)}\nfileExtension`);
-  assert.equal(extension('png'), '');
-  assert.equal(extension('folder/pdf'), '');
-  assert.equal(extension('folder/photo.PNG'), 'png');
+test('extensionless media names remain editable text candidates', () => {
+  assert.equal(fileExtension('png'), '');
+  assert.equal(fileExtension('folder/pdf'), '');
+  assert.equal(fileExtension('folder/photo.PNG'), 'png');
+  assert.equal(isUnsupportedMedia('folder/pdf'), false);
+  assert.equal(isUnsupportedMedia('folder/.pdf'), false);
+  assert.equal(isUnsupportedMedia('folder/report.PDF'), true);
 });

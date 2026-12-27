@@ -1,3 +1,4 @@
+import { ignored, projectTree } from './lib/project-tree.mjs';
 import { isUtf8 } from 'node:buffer';
 import { readContext, changeContext } from './lib/context.mjs';
 import { diagnostics } from './lib/diagnostics.mjs';
@@ -20,7 +21,7 @@ import os from 'node:os';
 import { digest, changedLines, recordEdit, pendingReviewEvents } from './lib/core.mjs';
 import { StateStore, reviewBase, scopedBase } from './lib/state.mjs';
 import { lineDiff } from './lib/line-diff.mjs';
-import { readLimitedBytes } from './lib/media.mjs';
+import { isUnsupportedMedia, readLimitedBytes } from './lib/media.mjs';
 import { ignoredPaths } from './lib/git-ignore.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -30,7 +31,6 @@ await store.load();
 const port = Number(process.env.PORT || 4011);
 const host = '127.0.0.1';
 const dashboardConfig = process.env.LOCAL_DEV_DASHBOARD_CONFIG || path.join(os.homedir(), 'Documents/Projects/local-dev-dashboard/projects.json');
-const ignored = new Set(['.git', 'node_modules', 'dist', '.next', '.commonroom', '.commonroom-trash', 'coverage']);
 const imageTypes = new Map([['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.gif', 'image/gif'], ['.webp', 'image/webp'], ['.avif', 'image/avif']]);
 const imageType = relative => imageTypes.get(path.extname(relative || '').toLowerCase());
 const maxImageBytes = 20_000_000;
@@ -199,7 +199,7 @@ function moveStoredPaths(state, project, from, to) {
   }
 }
 async function searchText(project, relative) {
-  if (imageType(relative)) return;
+  if (imageType(relative) || isUnsupportedMedia(relative)) return;
   try {
     const { full, stat } = await projectPath(project, relative);
     if (!stat.isFile() || stat.size > 1_000_000) return;
@@ -209,7 +209,8 @@ async function searchText(project, relative) {
       if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== stat.size ||
           await fs.realpath(full) !== full) return;
       const { bytes, exceeded } = await readLimitedBytes(handle, stat.size);
-      if (!exceeded && !bytes.includes(0) && isUtf8(bytes)) return bytes.toString('utf8');
+      // Monaco strips one leading UTF-8 BOM before assigning editor columns.
+      if (!exceeded && !bytes.includes(0) && isUtf8(bytes)) return bytes.toString('utf8').replace(/^\uFEFF/, '');
     } finally { await handle.close(); }
   } catch { /* Skip inaccessible files and files removed during the scan. */ }
 }
@@ -221,26 +222,6 @@ async function readText(file) {
   const bytes = await fs.readFile(file);
   if (bytes.includes(0)) fail(415, 'Binary file');
   return bytes.toString('utf8');
-}
-async function tree(directory, prefix = '', depth = 0) {
-  const entries = await fs.readdir(directory, { withFileTypes: true });
-  const result = [];
-  for (const entry of entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))) {
-    if (ignored.has(entry.name) || entry.isSymbolicLink()) continue;
-    const relative = path.posix.join(prefix, entry.name);
-    if (entry.isDirectory()) result.push({ name: entry.name, path: relative, type: 'directory', children: await tree(path.join(directory, entry.name), relative, depth + 1) });
-    else if (entry.isFile() && !entry.name.endsWith('.lock')) result.push({ name: entry.name, path: relative, type: 'file' });
-  }
-  return result;
-}
-async function projectTree(project) {
-  const nodes = await tree(project.directory);
-  const paths = [];
-  const collect = items => { for (const item of items) { paths.push(item.path); if (item.children) collect(item.children); } };
-  collect(nodes);
-  const excluded = await ignoredPaths(project.directory, paths);
-  const visible = items => items.filter(item => !excluded.has(item.path)).map(item => item.children ? { ...item, children: visible(item.children) } : item);
-  return visible(nodes);
 }
 // Keep only the most recent review per project, for this server session.
 const lastReviews = new Map();
@@ -437,9 +418,20 @@ async function api(req, res, url) {
     const project = await projectFor(id);
     project.directory = await fs.realpath(project.directory);
     if (checkout !== sharingScope(project, project.directory)) fail(409, 'Project changed. Reload before searching.');
-    const nodes = await projectTree(project);
-    const matches = await searchProject(nodes, mode, query, file => searchText(project, file), () => res.destroyed);
-    if (!res.destroyed) return json(res, 200, matches);
+    if (res.destroyed) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const cancel = () => controller.abort();
+    res.once('close', cancel);
+    try {
+      const nodes = await projectTree(project, signal);
+      const matches = await searchProject(nodes, mode, query, file => searchText(project, file), () => signal.aborted);
+      if (!signal.aborted) return json(res, 200, matches);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    } finally {
+      res.off('close', cancel);
+    }
     return;
   }
   if (route === '/api/tree' && req.method === 'GET') {

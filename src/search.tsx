@@ -62,6 +62,7 @@ function Search({ snapshot, mode, initial, palette, actions, change, move, close
   }
   function select(item: Result) {
     if (palette) close();
+    else setIndex(visible.indexOf(item));
     actions.open(item);
   }
   const summary = error || (empty ? 'Search saved files' : !response ? 'Searching…' :

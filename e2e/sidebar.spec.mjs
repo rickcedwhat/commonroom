@@ -1538,3 +1538,30 @@ test('search navigation preserves an unsaved buffer after a save conflict', asyn
   await page.locator('[data-tab="demo.ts"]').click();
   await expect(page.locator('#editor .view-line').first()).toContainText('keep me');
 });
+
+test('search respects BOM columns, clicked matches and unsupported media', async ({ page, workspace }) => {
+  await writeFile(join(workspace.directory, 'sample.ts'), '\uFEFFconst needle = 1;\nconst another = needle;');
+  await writeFile(join(workspace.directory, 'sample.PDF'), '%PDF-1.4 needle');
+  await page.locator('#find-file').click();
+  const quick = page.locator('#quick-open');
+  await quick.locator('input').fill('sample');
+  await expect(quick.locator('.search-file')).toHaveCount(1);
+  await expect(quick.locator('.search-file')).toContainText('sample.ts');
+  await page.keyboard.press('Escape');
+  await page.locator('#find-project').click();
+  const side = page.locator('#search-panel');
+  const input = side.locator('input');
+  await input.fill('needle');
+  const hits = side.locator('.search-hit');
+  await expect(hits).toHaveCount(2);
+  await hits.first().click();
+  const position = page.locator('#cursor-position');
+  await expect(position).toContainText('Line 1, Column 13');
+  await hits.last().click();
+  await expect(hits.last()).toHaveAttribute('aria-current', 'true');
+  await expect(position).toContainText('Line 2, Column 23');
+  await input.press('Enter');
+  await expect(position).toContainText('Line 2, Column 23');
+  await input.press('ArrowUp');
+  await expect(hits.first()).toHaveAttribute('aria-current', 'true');
+});
