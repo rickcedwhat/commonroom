@@ -2,7 +2,7 @@ import { isUnsupportedMedia, fileExtension } from '../lib/media.mjs';
 import { mountSearch } from './search';
 import { installDiagnostics } from './diagnostics';
 import { mountContext } from './context-panel.tsx';
-import { confirmAction } from './confirm.js';
+import { mountFeedback } from './workspace-feedback';
 import { mountPanelTabs } from './panel-tabs.tsx';
 import { readSidebar } from './sidebar-api.ts';
 import { mountActivity } from './activity-panel.tsx';
@@ -82,7 +82,7 @@ $('#app').innerHTML = `
       <main class="main-area">
         <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
         <nav id="breadcrumbs" aria-label="Active file path" hidden></nav>
-        <div id="notice" class="notice hidden" role="status"></div>
+        <div id="workspace-feedback" style="display:contents"></div>
         <div id="editor" class="editor" aria-label="Code editor"></div>
         <div id="media-preview" class="media-preview hidden" aria-label="Media preview"><div class="media-toolbar"><span id="media-details"></span><span class="media-toolbar-spacer"></span><button id="media-fit" type="button">Fit</button><button id="media-actual" type="button">100%</button><button id="media-zoom-out" type="button" aria-label="Zoom out">−</button><span id="media-zoom-label"></span><button id="media-zoom-in" type="button" aria-label="Zoom in">+</button></div><div id="media-viewport" class="media-viewport" tabindex="0"><div class="media-canvas"><img id="media-image" class="hidden" alt=""><div id="media-message" class="media-message" role="status"></div></div></div></div>
         <div id="empty-editor" class="empty-editor">Select a file to read and edit local code.<br><span>Comments, questions, and changes stay connected to this project.</span></div>
@@ -174,11 +174,7 @@ window.addEventListener('resize', () => {
   setPaneWidth('panel', preferredWidths.panel);
 });
 
-function notice(message, type = 'info', action = null) {
-  const el = $('#notice'); el.textContent = message; el.className = `notice ${type}`;
-  if (action) { const button = document.createElement('button'); button.textContent = action.label; button.onclick = action.run; el.append(button); }
-}
-function clearNotice() { $('#notice').className = 'notice hidden'; }
+const { notice, clearNotice, confirmAction } = mountFeedback($('#workspace-feedback'));
 function updateUrl() {
   const url = new URL(location.href); url.searchParams.set('project', state.project);
   if (state.file) url.searchParams.set('file', state.file); else url.searchParams.delete('file');
@@ -258,6 +254,7 @@ function checkTarget(item) {
   return tab;
 }
 const recovery = recoveryDialog({
+  confirmAction,
   monaco, language: fileLanguage, discard: discardRecovery, isCurrent: item => state.project === item.project,
   remember(item, disk, content) {
     resultFailed = !results.save({ project: item.project, path: item.path, base: disk.content, hash: disk.hash, content, merge: true });
@@ -370,7 +367,7 @@ window.addEventListener('storage', event => {
   renderTree();
 });
 const drawFiles = mountFileTree($('#file-tree'));
-const drawLinks = mountProjectLinks($('#project-links'), message => notice(message, 'error'));
+const drawLinks = mountProjectLinks($('#project-links'), confirmAction, message => notice(message, 'error'));
 function renderTree() {
   drawFiles({
     entries: state.tree, current: state.file, folders: folderStates,
@@ -1216,6 +1213,7 @@ $('#project-select').onchange = async e => {
   if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile();
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
   projectSearch.reset();
+  clearNotice();
   updateProjectName();
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
