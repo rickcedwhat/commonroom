@@ -1,5 +1,5 @@
 import { test as base, expect } from '@playwright/test';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, realpath, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1446,4 +1446,122 @@ test('polling another checkout cannot replace an open buffer', async ({ page, wo
   await page.waitForResponse(r => r.url().includes('/api/file?') && r.url().includes('path=demo.ts'));
   await page.waitForResponse(r => r.url().includes('/api/file?') && r.url().includes('path=demo.ts'));
   await expect(page.locator('#editor .view-line').first()).toContainText('ready');
+});
+
+test('Quick Open and Explorer share saved matches, shortcuts and tab selection', async ({ page, workspace }) => {
+  const dir = workspace.directory;
+  await mkdir(join(dir, 'src'));
+  await writeFile(join(dir, 'src/demo.ts'), 'first\nconst ready = ready;\n');
+  await writeFile(join(dir, 'binary.bin'), 'ready\0');
+  await writeFile(join(dir, 'big.txt'), 'ready' + 'x'.repeat(1000000));
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  await writeFile(join(dir, '.gitignore'), 'hidden.ts\n');
+  await writeFile(join(dir, 'hidden.ts'), 'ready');
+  await page.locator('#editor .view-line').first().click();
+  await page.keyboard.press('ControlOrMeta+p');
+  const dialog = page.locator('#quick-open');
+  const input = dialog.locator('input');
+  await expect(input).toBeFocused();
+  await input.fill('dmt');
+  await expect(dialog.locator('.search-file')).toHaveCount(2);
+  await page.keyboard.press('ArrowDown');
+  await expect(dialog.locator('[aria-current=true]')).toContainText('src/');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#editor .monaco-editor')).toHaveClass(/focused/);
+  await page.locator('#find-file').click();
+  await dialog.getByRole('button', { name: 'Text', exact: true }).click();
+  await input.fill('ready');
+  await expect(dialog.locator('.search-hit')).toHaveCount(3);
+  await page.keyboard.press('ArrowDown');
+  await dialog.getByText('Move to Explorer').click();
+  const side = page.locator('#search-panel');
+  await expect(side.locator('input')).toHaveValue('ready');
+  await expect(side.locator('.search-hit')).toHaveCount(3);
+  await expect(side.locator('.search-hit').nth(1)).toHaveAttribute('aria-current', 'true');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-tab="src/demo.ts"]')).toHaveAttribute('aria-selected','true');
+  await expect(page.locator('#cursor-position')).toContainText('Line 2, Column 20');
+  await page.keyboard.press('ControlOrMeta+Shift+f');
+  await expect(side.locator('input')).toBeFocused();
+  await side.locator('input').fill('nothing_here');
+  await expect(side.getByRole('status')).toHaveText('No matches');
+  await writeFile(join(dir, 'extra.txt'), 'nothing_here');
+  await side.getByRole('button', { name: 'Refresh results' }).click();
+  await expect(side.locator('.search-hit')).toContainText('nothing_here');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#file-tree')).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+f');
+  await expect(page.locator('#editor .find-widget')).toBeVisible();
+});
+
+test('search drops delayed results after typing and switching projects', async ({ page, workspace }) => {
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/search', async route => {
+    if (route.request().postDataJSON().query.startsWith('old')) {
+      await delayed;
+      await route.fulfill({ json: { results: [{ path: 'obsolete.ts', line: 1, match: 'old', column: 1 }] } });
+    } else await route.continue();
+  });
+  await page.locator('#find-project').click();
+  const input = page.locator('#search-panel input');
+  const stale = async q => {
+    const started = page.waitForRequest(r => r.url().endsWith('/api/search') && r.postDataJSON().query === q);
+    await input.fill(q);
+    await started;
+  };
+  try {
+    await stale('old');
+    await input.fill('ready');
+    await expect(page.locator('.search-hit')).toHaveCount(1);
+    await stale('older');
+    await page.locator('#project-select').selectOption('second');
+    await expect(page.locator('#editor .view-line').first()).toContainText('second');
+  } finally { release(); }
+  await page.locator('#find-project').click();
+  await expect(input).toHaveValue('');
+  await input.fill('second');
+  await expect(page.locator('.search-hit')).toContainText('second');
+  await expect(page.locator('.search-group')).not.toContainText('obsolete');
+});
+
+test('search navigation preserves an unsaved buffer after a save conflict', async ({ page, workspace }) => {
+  await writeFile(join(workspace.directory, 'next.ts'), 'const target = true;');
+  await page.route('**/api/file', route => route.fulfill({ status: 409, json: { error: 'Changed' } }));
+  await page.locator('#editor .view-line').first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' // keep me');
+  await page.keyboard.press('ControlOrMeta+Shift+f');
+  await page.locator('#search-panel input').fill('target');
+  await page.locator('.search-hit').click();
+  await expect(page.locator('#editor .view-line').first()).toContainText('target');
+  await page.locator('[data-tab="demo.ts"]').click();
+  await expect(page.locator('#editor .view-line').first()).toContainText('keep me');
+});
+
+test('search respects BOM columns, clicked matches and unsupported media', async ({ page, workspace }) => {
+  await writeFile(join(workspace.directory, 'sample.ts'), '\uFEFFconst needle = 1;\nconst another = needle;');
+  await writeFile(join(workspace.directory, 'sample.PDF'), '%PDF-1.4 needle');
+  await page.locator('#find-file').click();
+  const quick = page.locator('#quick-open');
+  await quick.locator('input').fill('sample');
+  await expect(quick.locator('.search-file')).toHaveCount(1);
+  await expect(quick.locator('.search-file')).toContainText('sample.ts');
+  await page.keyboard.press('Escape');
+  await page.locator('#find-project').click();
+  const side = page.locator('#search-panel');
+  const input = side.locator('input');
+  await input.fill('needle');
+  const hits = side.locator('.search-hit');
+  await expect(hits).toHaveCount(2);
+  await hits.first().click();
+  const position = page.locator('#cursor-position');
+  await expect(position).toContainText('Line 1, Column 13');
+  await hits.last().click();
+  await expect(hits.last()).toHaveAttribute('aria-current', 'true');
+  await expect(position).toContainText('Line 2, Column 23');
+  await input.press('Enter');
+  await expect(position).toContainText('Line 2, Column 23');
+  await input.press('ArrowUp');
+  await expect(hits.first()).toHaveAttribute('aria-current', 'true');
 });

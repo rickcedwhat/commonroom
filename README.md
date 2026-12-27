@@ -11,6 +11,13 @@ npm run dev
 
 Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from the local dev dashboard's `projects.json`, plus this repository. Pick a project from the header. `npm run build` and `npm start` serve a production build.
 
+## Finding files and text
+
+- Press **Cmd/Ctrl+P** or choose **Quick Open** in Explorer. Type part of a filename or path. Switch to **Text** to search saved files and choose **Move to Explorer** to keep the results and current selection visible.
+- Press **Cmd/Ctrl+Shift+F** or choose **Search** in Explorer for persistent project results. Arrow keys move through matches, Enter opens a result, and Escape returns focus. **Cmd/Ctrl+F** still searches the active editor.
+- Text search uses case-insensitive literal matches on disk. Unsaved edits stay in their tabs. Refresh results after saving or after an external edit. If the text at a saved location has changed, Commonroom leaves it unselected.
+- Both searches use Explorer visibility and skip binary, unreadable and oversized files. Each scan stops at 5,000 candidates or roughly 32 million characters. Quick Open returns up to 50 files and text search up to 200 matches. Narrow the query when the limit is reached.
+
 ## Editing and comments
 
 - For TypeScript files, Commonroom checks the active buffer against the nearest `tsconfig.json` inside the project. It uses Commonroom’s TypeScript version and reads other files and installed declarations from disk. Reopen the tab or edit the file to recheck after a dependency or config change. Dependencies outside the checkout, including external symlink targets, are unavailable. Without a config or if the local check fails, Monaco provides standalone diagnostics. Completions still come from Monaco.
