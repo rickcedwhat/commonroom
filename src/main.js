@@ -8,7 +8,8 @@ import { readSidebar } from './sidebar-api.ts';
 import { mountActivity } from './activity-panel.tsx';
 import { mountThreads } from './threads-panel.tsx';
 import { installTimes } from './time.js';
-import { folderChain, installBreadcrumbs } from './explorer.js';
+import { mountShell } from './workspace-shell';
+import { folderChain } from './explorer.js';
 import { mountFileTabs } from './file-tabs';
 import { mountMenus } from './workspace-menus';
 import { installTabNavigation, revealActiveTab } from './tabs.js';
@@ -46,7 +47,6 @@ const state = {
 };
 const collapsedActivity = new Set();
 const $ = selector => document.querySelector(selector);
-const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const api = async (url, options = {}) => {
   const response = await fetch(url, { ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } });
   const data = await response.json();
@@ -60,39 +60,20 @@ const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif']);
 const isImageFile = file => imageExtensions.has(fileExtension(file));
 const mediaUrl = file => `/api/media?project=${encodeURIComponent(state.project)}&path=${encodeURIComponent(file)}`;
 
-$('#app').innerHTML = `
-  <div class="app-shell">
-    <header class="topbar">
-      <div class="brand">commonroom<span class="brand-dot">.</span></div>
-      <div class="project-picker"><label for="project-select">Project</label><select id="project-select" aria-label="Project"></select><span class="project-name" aria-hidden="true"></span></div>
-      <span id="branch" class="branch"></span><span class="top-spacer"></span>
-      <button id="files-toggle" class="top-action mobile-files" type="button">Files</button>
-      <span class="local-status"><span class="live-dot"></span> Local workspace</span>
-      <button id="recover" class="top-action" hidden>Recover drafts</button>
-      <button id="questions-shortcut" class="top-action" type="button"><span id="question-count" title="Project questions">Questions</span></button>
-    </header>
-    <div class="work-area">
-      <aside class="explorer"><div class="explorer-head"><span>Explorer</span><span class="explorer-head-actions"><button id="collapse-folders" disabled type="button" aria-label="Collapse All" title="Collapse All"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><path d="M2 11V2h9"/><rect x="5" y="5" width="9" height="9" rx="1"/><path d="M7 9.5h5"/></svg></button><button id="explorer-add" type="button" aria-label="Add file or folder" title="Add file or folder">+</button></span></div>
-        <div id="search-tools">
-          <button id="find-file" title="Quick Open (Cmd/Ctrl+P)"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6.5" cy="6.5" r="5"/><path d="m10 10 5 5"/></svg>Quick Open</button>
-          <button id="find-project" title="Search saved files (Cmd/Ctrl+Shift+F)">Search</button>
-        </div>
-        <div id="search-panel"></div>
-        <form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div class="tree-heading"><span id="tree-project"></span><span id="file-count"></span></div><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="project-links"></div></aside>
-      <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
-      <main class="main-area">
-        <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
-        <nav id="breadcrumbs" aria-label="Active file path" hidden></nav>
-        <div id="workspace-feedback" style="display:contents"></div>
-        <div id="editor" class="editor" aria-label="Code editor"></div>
-        <div id="media-preview" class="media-preview hidden" aria-label="Media preview"><div class="media-toolbar"><span id="media-details"></span><span class="media-toolbar-spacer"></span><button id="media-fit" type="button">Fit</button><button id="media-actual" type="button">100%</button><button id="media-zoom-out" type="button" aria-label="Zoom out">−</button><span id="media-zoom-label"></span><button id="media-zoom-in" type="button" aria-label="Zoom in">+</button></div><div id="media-viewport" class="media-viewport" tabindex="0"><div class="media-canvas"><img id="media-image" class="hidden" alt=""><div id="media-message" class="media-message" role="status"></div></div></div></div>
-        <div id="empty-editor" class="empty-editor">Select a file to read and edit local code.<br><span>Comments, questions, and changes stay connected to this project.</span></div>
-        <div class="statusbar"><span id="cursor-position">Line 1, Column 1</span><span class="status-spacer"></span><span id="language-label">Text</span><span id="status-help">⌘⌥M to comment</span></div>
-      </main>
-      <div id="panel-resizer" class="pane-resizer" role="separator" aria-label="Resize side panel" aria-orientation="vertical" tabindex="0"></div>
-      <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs" role="tablist" aria-label="Side panel"></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content" tabindex="0" role="tabpanel" aria-labelledby="panel-tab-activity"></div></aside>
-    </div>
-  </div><div id="workspace-menus"></div><div id="recovery-root"></div><dialog id="quick-open" aria-label="Quick Open"></dialog>`;
+const updateShell = mountShell($('#app'), {
+  switchProject, reveal: revealFolder, compare: compareActiveTab,
+  openPanel: () => showPanel(state.panel), closePanel: hidePanel,
+  recover: () => recovery.list(recoverable),
+  toggleFiles: () => $('.explorer').classList.toggle('mobile-open'),
+  questions() {
+    state.activeThread = null;
+    state.anchor = null;
+    state.threadsScope = 'all';
+    state.threadFilter = state.threads.some(pendingRequest) ? 'needs' : state.threads.some(t => unreadReplies(t).length) ? 'unread' : 'open';
+    showPanel('threads');
+    updateUrl();
+  },
+});
 
 const renderPanelTabs = mountPanelTabs($('.panel-tabs'), panel => {
   state.activeThread = null;
@@ -183,14 +164,6 @@ function updateUrl() {
   if (state.activeThread) url.searchParams.set('thread', state.activeThread); else url.searchParams.delete('thread');
   history.replaceState(null, '', url);
 }
-function updateProjectName() {
-  $('.project-name').textContent = $('#project-select').selectedOptions[0]?.textContent || '';
-}
-function renderProjects() {
-  $('#project-select').innerHTML = state.projects.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('');
-  $('#project-select').value = state.project;
-  updateProjectName();
-}
 const tabStorageKey = () => `commonroom-tabs:${state.project}`;
 function activeTab() { return state.tabs.find(tab => tab.path === state.file); }
 function persistTabs() {
@@ -213,8 +186,7 @@ function captureDraft(tab) {
   tab.draftFailed = !drafts.capture(state.project, tab);
 }
 function draftCount() {
-  $('#recover').hidden = !recoverable.length;
-  $('#recover').textContent = 'Recover drafts (' + recoverable.length + ')';
+  updateShell({ drafts: recoverable.length });
 }
 window.addEventListener('storage', event => {
   if (event.key && !recoverable.some(item => item.id === event.key)) return;
@@ -300,22 +272,19 @@ const recovery = recoveryDialog($('#recovery-root'), {
     await refreshSide().catch(() => notice('Saved. Activity refresh failed.', 'error'));
   },
 });
-$('#recover').onclick = () => recovery.list(recoverable);
-$('#compare').onclick = async () => {
+async function compareActiveTab() {
   const tab = activeTab();
   if (!tab?.model || !tab.conflict) return;
   const item = { project: state.project, path: tab.path, tab, base: tab.savedContent, content: tab.model.getValue() };
-  $('#compare').disabled = true;
+  updateShell({ comparing: true });
   try { await recovery.compare(item); }
   catch (error) { if (activeTab() === tab) notice(error.message, 'error'); }
-  finally { $('#compare').disabled = false; }
-};
+  finally { updateShell({ comparing: false }); }
+}
 
-const renderBreadcrumbs = installBreadcrumbs($('#breadcrumbs'), revealFolder);
 const drawTabs = mountFileTabs($('#file-tabs'));
 function renderTabs() {
-  renderBreadcrumbs(state.file);
-  $('#compare').hidden = !activeTab()?.conflict;
+  updateShell({ file: state.file, conflict: !!activeTab()?.conflict });
   drawTabs(state.tabs.map(tab => ({
     path: tab.path, pinned: !!tab.pinned, image: isImageFile(tab.path),
     status: tab.conflict ? 'Conflict' : tab.model && tab.model.getValue() !== tab.savedContent ? 'Unsaved' : '',
@@ -385,7 +354,7 @@ function renderTree() {
   $('#tree-project').title = projectName;
   const count = countFiles(state.tree);
   $('#file-count').textContent = count + (count === 1 ? ' file' : ' files');
-  $('#branch').textContent = state.branch ? `⎇ ${state.branch}` : '';
+  updateShell({ branch: state.branch });
 }
 function unreadReplies(thread) {
   return thread.messages.filter(m => isAgentReply(m) && !storageGet(readKey(thread, m)));
@@ -396,7 +365,7 @@ function readKey(thread, message) {
 function renderQuestionsCount() {
   const requests = state.threads.filter(pendingRequest).length;
   const unread = state.threads.filter(t => unreadReplies(t).length).length;
-  $('#question-count').textContent = requests ? 'Needs you ' + requests : unread ? 'Unread ' + unread : 'Threads';
+  updateShell({ questions: requests ? 'Needs you ' + requests : unread ? 'Unread ' + unread : 'Threads' });
 }
 const draftsByTarget = panelDrafts();
 const submitting = new Set();
@@ -656,8 +625,8 @@ function renderPanel() {
   renderContext();
   syncThreadPreview();
 }
-function showPanel(panel) { state.panel = panel; state.panelOpen = true; $('#side-panel').classList.remove('collapsed'); $('#panel-open').classList.add('hidden'); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); const list = $('#panel-content .activity-list'); if (list) list.scrollTop = 0; else $('#panel-content').scrollTop = 0; editor.layout(); }
-function hidePanel() { state.panelOpen = false; renderThreads(); syncThreadPreview(); $('#side-panel').classList.add('collapsed'); $('#panel-open').classList.remove('hidden'); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
+function showPanel(panel) { state.panel = panel; state.panelOpen = true; updateShell({ panelOpen: state.panelOpen }); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); const list = $('#panel-content .activity-list'); if (list) list.scrollTop = 0; else $('#panel-content').scrollTop = 0; editor.layout(); }
+function hidePanel() { state.panelOpen = false; renderThreads(); syncThreadPreview(); updateShell({ panelOpen: state.panelOpen }); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
 let sideRequest = 0;
 async function refreshSide(renderExplorer = true, treeChanged = false) {
   const request = ++sideRequest;
@@ -1208,21 +1177,28 @@ async function closeTab(file, expectedProject = state.project) {
   if (expectedProject !== state.project) return;
   persistTabs(); renderTabs();
 }
-$('#panel-close').onclick = hidePanel;
-$('#panel-open').onclick = () => showPanel(state.panel);
-$('#questions-shortcut').onclick = () => { state.activeThread = null; state.anchor = null; state.threadsScope = 'all'; state.threadFilter = state.threads.some(pendingRequest) ? 'needs' : state.threads.some(t => unreadReplies(t).length) ? 'unread' : 'open'; showPanel('threads'); updateUrl(); };
-$('#project-select').onchange = async e => {
+let projectSwitchId = 0;
+async function switchProject(project) {
+  const requestId = ++projectSwitchId;
+  // The picker reflects intent while state.project still owns the editor and save.
+  updateShell({ project });
+  if (project === state.project) return;
   $('#explorer-cancel').click(); menus.dismiss();
   clearTimeout(state.saveTimer);
   if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile();
-  if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
+  if (requestId !== projectSwitchId) return;
+  if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) {
+    updateShell({ project: state.project });
+    notice('Save or close unsaved tabs before switching projects.', 'error');
+    return;
+  }
   projectSearch.reset();
   clearNotice();
-  updateProjectName();
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   walk = null; reviewMode.reset();
-  state.anchor = null; state.threads = []; state.tabs = []; state.project = e.target.value; collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
+  state.anchor = null; state.threads = []; state.tabs = []; state.project = project;
+  collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   state.queueUnconfirmed = false;
   state.tree = []; state.events = []; state.pending = []; state.summaries = []; state.sessions = []; state.counts = {};
   state.contextNotes = []; state.historyRevision = null; state.sideSignature = null; state.activeThread = null;
@@ -1232,7 +1208,7 @@ $('#project-select').onchange = async e => {
   $('#file-tree').scrollTop = 0; $('#panel-content').scrollTop = 0;
   const activityList = $('#panel-content .activity-list'); if (activityList) activityList.scrollTop = 0;
   state.lineTarget = null; state.activeThread = null; state.reviewedId = ''; storageSet('commonroom-project', state.project); await loadProject();
-};
+}
 let explorerAction = null;
 let explorerMutationBusy = false;
 function pathWithin(path, parent) { return path === parent || path.startsWith(`${parent}/`); }
@@ -1361,7 +1337,6 @@ const menus = mountMenus($('#workspace-menus'), $('#file-tabs'), $('#file-tree')
   changed() { persistTabs(); renderTabs(); },
 });
 $('#file-tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]')?.dataset.closeTab; if (close) { closeTab(close); return; } const file = e.target.closest('[data-tab]')?.dataset.tab; if (file) openFile(file); });
-$('#files-toggle').onclick = () => $('.explorer').classList.toggle('mobile-open');
 const projectSearch = mountSearch($('#search-panel'), $('#quick-open'), {
   prepare() { menus.dismiss(); },
   focusEditor() { if (activeTab()) focusFile(activeTab()); else $('#find-file').focus(); },
@@ -1781,7 +1756,7 @@ async function init() {
     state.platform = catalog.platform;
     if (!state.projects.some(p => p.id === state.project)) { state.project = state.projects[0]?.id; folderStates = readFolderStates(); }
     state.reviewedId = '';
-    renderProjects(); await loadProject();
+    updateShell({ projects: state.projects, project: state.project }); await loadProject();
     const linked = state.threads.find(t => t.id === qs.get('thread'));
     if (linked) await openThread(linked);
     else if (qs.get('thread')) {

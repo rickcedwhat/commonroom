@@ -12,7 +12,8 @@ const test = base.extend({
   seedReview: [false, { option: true }],
   seedTree: [false, { option: true }],
   seedInbox: [false, { option: true }],
-  workspace: async ({ page, seedActivity, seedInbox, seedTree, seedReview }, use) => {
+  thirdProject: [false, { option: true }],
+  workspace: async ({ page, seedActivity, seedInbox, seedTree, seedReview, thirdProject }, use) => {
     const temp = await mkdtemp(join(tmpdir(), 'commonroom-browser-'));
     const directory = join(temp, 'project');
     const config = join(temp, 'projects.json');
@@ -27,7 +28,14 @@ const test = base.extend({
       const second = join(temp, 'second');
       await mkdir(second);
       await writeFile(join(second, path), 'const second = true;\n');
-      await writeFile(config, JSON.stringify({ projects: [{ id: projectId, directory }, { id: 'second', directory: second }] }));
+      const projects = [{ id: projectId, directory }, { id: 'second', directory: second }];
+      if (thirdProject) {
+        const third = join(temp, 'third');
+        await mkdir(third);
+        await writeFile(join(third, path), 'const third = true;\n');
+        projects.push({ id: 'third', directory: third });
+      }
+      await writeFile(config, JSON.stringify({ projects }));
       const messages = ['Keep this?', 'Please verify.', 'Looks good.'].map((text, i) => ({
         id: 'msg-' + i, text, author: i ? 'Codex' : 'Cedrick', source: i ? 'agent' : 'ui', createdAt,
       }));
@@ -109,6 +117,60 @@ const test = base.extend({
       await rm(temp, { recursive: true, force: true });
     }
   },
+});
+
+test.describe('Project switching', () => {
+  test.use({ thirdProject: true });
+  async function startSwitch(page) {
+    const loads = [];
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (url.pathname === '/api/tree') loads.push(url.searchParams.get('project'));
+    });
+    let captureSave;
+    const save = new Promise(resolve => { captureSave = resolve; });
+    await page.route('**/api/file', route => {
+      if (route.request().method() === 'PUT') captureSave(route);
+      else return route.continue();
+    });
+    const line = page.locator('#editor .view-line').first();
+    await line.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' // saved');
+    const pending = await save;
+    const picker = page.locator('#project-select');
+    await picker.selectOption('second');
+    await expect(picker).toHaveValue('second', { timeout: 1500 });
+    return { picker, pending, line, loads };
+  }
+
+  test('selecting the active project cancels a switch during autosave', async ({ page, workspace }) => {
+    const { picker, pending, line, loads } = await startSwitch(page);
+    await picker.selectOption('fixture');
+    await pending.continue();
+    await expect(page.locator('#save-state')).toHaveText('Saved');
+    await page.waitForResponse('**/api/tree?project=fixture');
+    await expect(picker).toHaveValue('fixture');
+    await expect(line).toContainText('saved');
+    expect(loads).not.toContain('second');
+  });
+
+  test('a failed save restores the active project selection', async ({ page, workspace }) => {
+    const { picker, pending, line, loads } = await startSwitch(page);
+    await pending.fulfill({ status: 409, json: { error: 'Conflict' } });
+    await expect(picker).toHaveValue('fixture');
+    await expect(line).toContainText('saved');
+    expect(loads).not.toContain('second');
+  });
+
+  test('only the latest selection loads after an in-flight autosave', async ({ page, workspace }) => {
+    const { picker, pending, line, loads } = await startSwitch(page);
+    await picker.selectOption('third');
+    await pending.continue();
+    await expect(line).toContainText('third');
+    await expect(picker).toHaveValue('third');
+    expect(loads).not.toContain('second');
+  });
 });
 
 test('Activity keeps history opt-in when nothing is pending', async ({ page, workspace }) => {
@@ -662,6 +724,30 @@ test('a long draft path fits both themes and a changed draft survives confirmati
 
 test.describe('Explorer tree', () => {
   test.use({ seedTree: true });
+  test('breadcrumbs keep focus through overflow and reveal the parent after refresh', async ({ page, workspace }) => {
+    await page.locator('[data-file^="src/"]').click();
+    const nav = page.getByRole('navigation', { name: 'Active file path' });
+    await expect(nav.locator('[aria-current]')).toHaveText('very-long-component-name-to-test-overflow.tsx');
+    const parent = nav.locator(':scope > button');
+    const toggle = nav.locator('summary');
+    await parent.focus();
+    await nav.evaluate(el => el.style.width = '110px');
+    await expect(toggle).toBeFocused();
+    await toggle.press('Enter');
+    const entry = nav.locator('.crumb-menu button');
+    await entry.press('Escape');
+    await expect(toggle).toBeFocused();
+    await toggle.press('Enter');
+    await entry.focus();
+    await writeFile(join(workspace.directory, 'added.ts'), '');
+    await expect(page.locator('[data-file="added.ts"]')).toBeAttached();
+    await expect(entry).toBeFocused();
+    await nav.evaluate(el => el.style.removeProperty('width'));
+    await expect(parent).toBeFocused();
+    await parent.press('Enter');
+    await expect(page.locator('[data-folder="src"] > summary')).toBeFocused();
+  });
+
   test('folder counts, arrows, focus and scroll survive project links and refresh', async ({ page, workspace }) => {
     await page.locator('#activity-all').click();
     const tree = page.locator('#file-tree');
