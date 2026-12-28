@@ -127,16 +127,17 @@ test.describe('Project switching', () => {
       const url = new URL(request.url());
       if (url.pathname === '/api/tree') loads.push(url.searchParams.get('project'));
     });
-    const save = Promise.withResolvers();
+    let captureSave;
+    const save = new Promise(resolve => { captureSave = resolve; });
     await page.route('**/api/file', route => {
-      if (route.request().method() === 'PUT') save.resolve(route);
+      if (route.request().method() === 'PUT') captureSave(route);
       else return route.continue();
     });
     const line = page.locator('#editor .view-line').first();
     await line.click();
     await page.keyboard.press('End');
     await page.keyboard.type(' // saved');
-    const pending = await save.promise;
+    const pending = await save;
     const picker = page.locator('#project-select');
     await picker.selectOption('second');
     await expect(picker).toHaveValue('second', { timeout: 1500 });
