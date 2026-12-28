@@ -1594,9 +1594,10 @@ test('search respects BOM columns, clicked matches and unsupported media', async
 
 test('late comparison responses cannot reopen cancelled recovery or replace an edited merge', async ({ page, workspace }) => {
   await writeFile(join(workspace.directory, 'other.ts'), 'const n = 1;');
-  await page.evaluate(() => localStorage.setItem('commonroom-draft:other:another', JSON.stringify({
+  const draftKey = 'commonroom-draft:other:another';
+  await page.evaluate(key => localStorage.setItem(key, JSON.stringify({
     project: 'fixture', path: 'other.ts', base: 'const n = 1;', content: 'const n = 2;', time: Date.now(),
-  })));
+  })), draftKey);
   await page.reload();
   await expect(page.locator('#editor .view-line').first()).toContainText('ready');
   await page.route('**/api/file', route => route.request().postDataJSON().path === 'demo.ts'
@@ -1647,6 +1648,7 @@ test('late comparison responses cannot reopen cancelled recovery or replace an e
     await dialog.getByText('Save result').click();
     await expect(dialog).toHaveCount(0);
     await expect(page.locator('#editor .view-line').first()).toContainText('manual');
+    expect(await page.evaluate(key => localStorage.getItem(key), draftKey)).toBeNull();
     expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('commonroom-draft:') && k.includes('other.ts')))).toEqual([]);
   }
 });
@@ -1661,9 +1663,9 @@ test('merge choices carry manual edits across another disk write and save once',
   await dialog.getByText('Restore & compare').click();
   await expect(dialog.getByText('Edit result')).toBeDisabled();
   await dialog.getByText('Use mine').click();
-  await dialog.getByText('Edit result').click();
+  await dialog.getByText('Edit result').press('Enter');
   const lines = dialog.locator('.modified-in-monaco-diff-editor .view-line');
-  await lines.first().click();
+  await expect(dialog.locator('.modified-in-monaco-diff-editor:focus-within')).toHaveCount(1);
   await page.keyboard.press('End');
   await page.keyboard.type(' // manual');
   await writeFile(join(workspace.directory, 'demo.ts'), 'const ready = true;\n// disk\n');

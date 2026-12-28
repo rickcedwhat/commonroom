@@ -106,6 +106,7 @@ function Recovery({ initial, actions, close }: Props) {
     const original = api.createModel(disk.content, language);
     const modified = api.createModel(content, language);
     instance.setModel({ original, modified });
+    instance.getModifiedEditor().focus();
     diff.current = { editor: instance, modified };
     const listener = modified.onDidChangeContent(() => {
       version.current++;
