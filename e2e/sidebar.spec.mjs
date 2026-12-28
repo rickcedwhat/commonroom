@@ -662,6 +662,30 @@ test('a long draft path fits both themes and a changed draft survives confirmati
 
 test.describe('Explorer tree', () => {
   test.use({ seedTree: true });
+  test('breadcrumbs keep focus through overflow and reveal the parent after refresh', async ({ page, workspace }) => {
+    await page.locator('[data-file^="src/"]').click();
+    const nav = page.getByRole('navigation', { name: 'Active file path' });
+    await expect(nav.locator('[aria-current]')).toHaveText('very-long-component-name-to-test-overflow.tsx');
+    const parent = nav.locator(':scope > button');
+    const toggle = nav.locator('summary');
+    await parent.focus();
+    await nav.evaluate(el => el.style.width = '110px');
+    await expect(toggle).toBeFocused();
+    await toggle.press('Enter');
+    const entry = nav.locator('.crumb-menu button');
+    await entry.press('Escape');
+    await expect(toggle).toBeFocused();
+    await toggle.press('Enter');
+    await entry.focus();
+    await writeFile(join(workspace.directory, 'added.ts'), '');
+    await expect(page.locator('[data-file="added.ts"]')).toBeAttached();
+    await expect(entry).toBeFocused();
+    await nav.evaluate(el => el.style.removeProperty('width'));
+    await expect(parent).toBeFocused();
+    await parent.press('Enter');
+    await expect(page.locator('[data-folder="src"] > summary')).toBeFocused();
+  });
+
   test('folder counts, arrows, focus and scroll survive project links and refresh', async ({ page, workspace }) => {
     await page.locator('#activity-all').click();
     const tree = page.locator('#file-tree');
