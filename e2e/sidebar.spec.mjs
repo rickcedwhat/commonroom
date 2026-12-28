@@ -12,7 +12,8 @@ const test = base.extend({
   seedReview: [false, { option: true }],
   seedTree: [false, { option: true }],
   seedInbox: [false, { option: true }],
-  workspace: async ({ page, seedActivity, seedInbox, seedTree, seedReview }, use) => {
+  thirdProject: [false, { option: true }],
+  workspace: async ({ page, seedActivity, seedInbox, seedTree, seedReview, thirdProject }, use) => {
     const temp = await mkdtemp(join(tmpdir(), 'commonroom-browser-'));
     const directory = join(temp, 'project');
     const config = join(temp, 'projects.json');
@@ -27,7 +28,14 @@ const test = base.extend({
       const second = join(temp, 'second');
       await mkdir(second);
       await writeFile(join(second, path), 'const second = true;\n');
-      await writeFile(config, JSON.stringify({ projects: [{ id: projectId, directory }, { id: 'second', directory: second }] }));
+      const projects = [{ id: projectId, directory }, { id: 'second', directory: second }];
+      if (thirdProject) {
+        const third = join(temp, 'third');
+        await mkdir(third);
+        await writeFile(join(third, path), 'const third = true;\n');
+        projects.push({ id: 'third', directory: third });
+      }
+      await writeFile(config, JSON.stringify({ projects }));
       const messages = ['Keep this?', 'Please verify.', 'Looks good.'].map((text, i) => ({
         id: 'msg-' + i, text, author: i ? 'Codex' : 'Cedrick', source: i ? 'agent' : 'ui', createdAt,
       }));
@@ -109,6 +117,34 @@ const test = base.extend({
       await rm(temp, { recursive: true, force: true });
     }
   },
+});
+
+test.describe('Project switching', () => {
+  test.use({ thirdProject: true });
+  test('only the latest selection loads after an in-flight autosave', async ({ page, workspace }) => {
+    const loads = [];
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (url.pathname === '/api/tree') loads.push(url.searchParams.get('project'));
+    });
+    const save = Promise.withResolvers();
+    await page.route('**/api/file', route => {
+      if (route.request().method() === 'PUT') save.resolve(route);
+      else return route.continue();
+    });
+    const line = page.locator('#editor .view-line').first();
+    await line.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' // saved');
+    const pending = await save.promise;
+    const picker = page.locator('#project-select');
+    await picker.selectOption('second');
+    await picker.selectOption('third');
+    await pending.continue();
+    await expect(line).toContainText('third');
+    await expect(picker).toHaveValue('third');
+    expect(loads).not.toContain('second');
+  });
 });
 
 test('Activity keeps history opt-in when nothing is pending', async ({ page, workspace }) => {

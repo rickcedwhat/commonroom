@@ -1177,10 +1177,13 @@ async function closeTab(file, expectedProject = state.project) {
   if (expectedProject !== state.project) return;
   persistTabs(); renderTabs();
 }
+let projectSwitchId = 0;
 async function switchProject(project) {
+  const requestId = ++projectSwitchId;
   $('#explorer-cancel').click(); menus.dismiss();
   clearTimeout(state.saveTimer);
   if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile();
+  if (requestId !== projectSwitchId) return;
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
   projectSearch.reset();
   clearNotice();
