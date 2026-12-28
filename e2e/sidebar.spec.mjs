@@ -1703,3 +1703,84 @@ test('missing draft downloads preserve the original text and keep the draft', as
   await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).content, key)).toBe(content);
 });
+
+test.describe('Workspace action menus', () => {
+  test.use({ seedTree: true });
+
+  test('tab actions preserve keyboard focus across refresh and protect pinned tabs', async ({ page, workspace }) => {
+    const demo = page.locator('[data-tab="demo.ts"]');
+    const menu = page.getByRole('menu', { name: 'File tab actions' });
+    const item = name => menu.getByRole('menuitem', { name, exact: true });
+    await demo.press('Shift+F10');
+    await expect(item('Pin')).toBeFocused();
+    await expect(item('Close Others')).toBeDisabled();
+    await page.keyboard.press('ArrowUp');
+    await expect(item('Close All')).toBeFocused();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Enter');
+    await expect(demo).toBeFocused();
+    for (const path of ['file-0.ts', 'file-1.ts']) {
+      await page.locator('[data-file="' + path + '"]').click();
+      await expect(page.locator('[data-tab="' + path + '"]')).toHaveAttribute('aria-selected', 'true');
+    }
+    await demo.click({ button: 'right' });
+    await expect(item('Unpin')).toBeFocused();
+    await page.keyboard.press('End');
+    const original = await item('Close All').elementHandle();
+    await writeFile(join(workspace.directory, 'added.ts'), '');
+    await expect(page.locator('[data-file="added.ts"]')).toBeAttached();
+    expect(await original.evaluate(node => node === document.activeElement)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(demo).toBeFocused();
+    await demo.press('Shift+F10');
+    await item('Close All').click();
+    await expect(page.locator('[data-tab]')).toHaveCount(1);
+    await expect(demo).toHaveAttribute('aria-selected', 'true');
+    await demo.press('Shift+F10');
+    await expect(item('Close All')).toBeDisabled();
+    await page.keyboard.press('End');
+    await expect(item('Close')).toBeFocused();
+    await page.locator('#editor .view-line').first().click();
+    await expect(menu).toHaveCount(0);
+  });
+
+  test('bulk tab actions skip a conflicted editor and keep its text', async ({ page, workspace }) => {
+    const tab = path => page.locator('[data-tab="' + path + '"]');
+    const demo = tab('demo.ts');
+    for (const path of ['file-0.ts', 'file-1.ts']) {
+      await page.locator('[data-file="' + path + '"]').click();
+      await expect(tab(path)).toHaveAttribute('aria-selected', 'true');
+    }
+    await page.route('**/api/file', route => route.fulfill({ status: 409, json: { error: 'Changed' } }));
+    await page.locator('#editor .view-line').first().click();
+    await page.keyboard.type('keep these edits');
+    await expect(page.locator('#compare')).toBeVisible();
+    await demo.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Close to the Right' }).click();
+    await expect(tab('file-0.ts')).toHaveCount(0);
+    await expect(tab('file-1.ts')).toHaveAttribute('aria-selected', 'true');
+    await demo.press('Shift+F10');
+    await expect(page.getByRole('menuitem', { name: 'Close Others' })).toBeDisabled();
+    await page.getByRole('menuitem', { name: 'Close All' }).click();
+    await expect(demo).toHaveCount(0);
+    await expect(page.locator('#editor .view-line').first()).toContainText('keep these edits');
+    await expect(page.locator('dialog.confirmation')).toHaveCount(0);
+  });
+
+  test('Explorer dismisses a removed target and switches menus without stale actions', async ({ page, workspace }) => {
+    const file = page.locator('[data-file="file-0.ts"]');
+    const add = page.locator('#explorer-add');
+    await add.click();
+    await expect(page.locator('[data-fs-action="create-file"]')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(add).toBeFocused();
+    await page.locator('[data-tab="demo.ts"]').press('Shift+F10');
+    await file.click({ button: 'right' });
+    await expect(page.getByRole('menu')).toHaveCount(1);
+    await expect(page.locator('[data-fs-action="rename"]')).toBeFocused();
+    await rm(join(workspace.directory, 'file-0.ts'));
+    await expect(file).toHaveCount(0);
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(add).toBeFocused();
+  });
+});
