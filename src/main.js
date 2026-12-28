@@ -1180,18 +1180,24 @@ async function closeTab(file, expectedProject = state.project) {
 let projectSwitchId = 0;
 async function switchProject(project) {
   const requestId = ++projectSwitchId;
+  // The picker reflects intent while state.project still owns the editor and save.
+  updateShell({ project });
+  if (project === state.project) return;
   $('#explorer-cancel').click(); menus.dismiss();
   clearTimeout(state.saveTimer);
   if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile();
   if (requestId !== projectSwitchId) return;
-  if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
+  if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) {
+    updateShell({ project: state.project });
+    notice('Save or close unsaved tabs before switching projects.', 'error');
+    return;
+  }
   projectSearch.reset();
   clearNotice();
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   walk = null; reviewMode.reset();
   state.anchor = null; state.threads = []; state.tabs = []; state.project = project;
-  updateShell({ project });
   collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   state.queueUnconfirmed = false;
   state.tree = []; state.events = []; state.pending = []; state.summaries = []; state.sessions = []; state.counts = {};

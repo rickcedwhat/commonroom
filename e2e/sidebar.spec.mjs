@@ -121,7 +121,7 @@ const test = base.extend({
 
 test.describe('Project switching', () => {
   test.use({ thirdProject: true });
-  test('only the latest selection loads after an in-flight autosave', async ({ page, workspace }) => {
+  async function startSwitch(page) {
     const loads = [];
     page.on('request', request => {
       const url = new URL(request.url());
@@ -139,6 +139,31 @@ test.describe('Project switching', () => {
     const pending = await save.promise;
     const picker = page.locator('#project-select');
     await picker.selectOption('second');
+    await expect(picker).toHaveValue('second', { timeout: 1500 });
+    return { picker, pending, line, loads };
+  }
+
+  test('selecting the active project cancels a switch during autosave', async ({ page, workspace }) => {
+    const { picker, pending, line, loads } = await startSwitch(page);
+    await picker.selectOption('fixture');
+    await pending.continue();
+    await expect(page.locator('#save-state')).toHaveText('Saved');
+    await page.waitForResponse('**/api/tree?project=fixture');
+    await expect(picker).toHaveValue('fixture');
+    await expect(line).toContainText('saved');
+    expect(loads).not.toContain('second');
+  });
+
+  test('a failed save restores the active project selection', async ({ page, workspace }) => {
+    const { picker, pending, line, loads } = await startSwitch(page);
+    await pending.fulfill({ status: 409, json: { error: 'Conflict' } });
+    await expect(picker).toHaveValue('fixture');
+    await expect(line).toContainText('saved');
+    expect(loads).not.toContain('second');
+  });
+
+  test('only the latest selection loads after an in-flight autosave', async ({ page, workspace }) => {
+    const { picker, pending, line, loads } = await startSwitch(page);
     await picker.selectOption('third');
     await pending.continue();
     await expect(line).toContainText('third');
