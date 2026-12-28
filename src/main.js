@@ -10,7 +10,8 @@ import { mountThreads } from './threads-panel.tsx';
 import { installTimes } from './time.js';
 import { folderChain, installBreadcrumbs } from './explorer.js';
 import { mountFileTabs } from './file-tabs';
-import { installTabMenu, revealActiveTab } from './tabs.js';
+import { mountMenus } from './workspace-menus';
+import { installTabNavigation, revealActiveTab } from './tabs.js';
 import { draftStore } from './drafts.js';
 import { recoveryDialog } from './recovery';
 import { isAgentReply, pendingRequest, panelDrafts } from './threads.js';
@@ -77,7 +78,7 @@ $('#app').innerHTML = `
           <button id="find-project" title="Search saved files (Cmd/Ctrl+Shift+F)">Search</button>
         </div>
         <div id="search-panel"></div>
-        <form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div class="tree-heading"><span id="tree-project"></span><span id="file-count"></span></div><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="project-links"></div><div id="explorer-menu" class="explorer-menu hidden" role="menu"></div></aside>
+        <form id="explorer-form" class="explorer-form hidden"><label id="explorer-form-label" for="explorer-name"></label><input id="explorer-name" autocomplete="off" spellcheck="false" aria-label="File or folder name"><div><button type="submit">Create</button><button type="button" id="explorer-cancel">Cancel</button></div></form><div class="tree-heading"><span id="tree-project"></span><span id="file-count"></span></div><div id="file-tree" class="file-tree" tabindex="0" role="region" aria-label="Explorer files"></div><div id="project-links"></div></aside>
       <div id="explorer-resizer" class="pane-resizer" role="separator" aria-label="Resize Explorer" aria-orientation="vertical" tabindex="0"></div>
       <main class="main-area">
         <div class="filebar"><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div><span id="review-status" class="review-status"></span><button class="secondary-button" id="compare" hidden>Compare and resolve</button><span id="save-state" class="save-state"></span><button id="panel-open" class="icon-button hidden" type="button" aria-label="Show side panel" title="Show side panel">▤</button></div>
@@ -91,7 +92,7 @@ $('#app').innerHTML = `
       <div id="panel-resizer" class="pane-resizer" role="separator" aria-label="Resize side panel" aria-orientation="vertical" tabindex="0"></div>
       <aside id="side-panel" class="side-panel"><div class="panel-head"><div class="panel-tabs" role="tablist" aria-label="Side panel"></div><button id="panel-close" class="icon-button" type="button" aria-label="Hide side panel" title="Hide side panel">⟩</button></div><div id="panel-content" class="panel-content" tabindex="0" role="tabpanel" aria-labelledby="panel-tab-activity"></div></aside>
     </div>
-  </div><div id="recovery-root"></div><dialog id="quick-open" aria-label="Quick Open"></dialog>`;
+  </div><div id="workspace-menus"></div><div id="recovery-root"></div><dialog id="quick-open" aria-label="Quick Open"></dialog>`;
 
 const renderPanelTabs = mountPanelTabs($('.panel-tabs'), panel => {
   state.activeThread = null;
@@ -319,6 +320,7 @@ function renderTabs() {
     path: tab.path, pinned: !!tab.pinned, image: isImageFile(tab.path),
     status: tab.conflict ? 'Conflict' : tab.model && tab.model.getValue() !== tab.savedContent ? 'Unsaved' : '',
   })), state.file);
+  menus.refresh();
 }
 function countFiles(nodes) { return nodes.reduce((n, item) => n + (item.type === 'file' ? 1 : countFiles(item.children || [])), 0); }
 const folderStorageKey = () => `commonroom-folders:${state.project}`;
@@ -375,6 +377,7 @@ function renderTree() {
     pending: new Set(state.pending.map(event => event.path).filter(Boolean)),
     toggle(path, open) { setFolders([path], open); renderTree(); },
   });
+  menus.refresh();
   drawLinks(state.project, state.projects.find(p => p.id === state.project)?.linkScope);
   $('#collapse-folders').disabled = !$('#file-tree [data-folder]');
   const projectName = state.projects.find(p => p.id === state.project)?.name || state.project;
@@ -1183,7 +1186,7 @@ async function closeTab(file, expectedProject = state.project) {
       title: 'Discard unsaved changes?', path: file,
       detail: 'Close this tab and discard its local edits. The file on disk stays unchanged.',
       action: 'Discard changes',
-      returnTo: () => [...document.querySelectorAll('[data-tab]')].find(el => el.dataset.tab === file),
+      returnTo: () => menus.trigger({ type: 'tab', tab }),
     })) return;
     if (state.project !== expectedProject || !state.tabs.includes(tab) || tab.path !== file ||
         tab.model !== model || model.isDisposed() || model.getVersionId() !== version ||
@@ -1209,7 +1212,7 @@ $('#panel-close').onclick = hidePanel;
 $('#panel-open').onclick = () => showPanel(state.panel);
 $('#questions-shortcut').onclick = () => { state.activeThread = null; state.anchor = null; state.threadsScope = 'all'; state.threadFilter = state.threads.some(pendingRequest) ? 'needs' : state.threads.some(t => unreadReplies(t).length) ? 'unread' : 'open'; showPanel('threads'); updateUrl(); };
 $('#project-select').onchange = async e => {
-  $('#explorer-cancel').click(); closeExplorerMenu();
+  $('#explorer-cancel').click(); menus.dismiss();
   clearTimeout(state.saveTimer);
   if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile();
   if (state.tabs.some(tab => tab.model && tab.model.getValue() !== tab.savedContent)) { e.target.value = state.project; notice('Save or close unsaved tabs before switching projects.', 'error'); return; }
@@ -1232,15 +1235,6 @@ $('#project-select').onchange = async e => {
 };
 let explorerAction = null;
 let explorerMutationBusy = false;
-function closeExplorerMenu() { $('#explorer-menu').classList.add('hidden'); }
-function showExplorerMenu(x, y, path = '', type = 'root') {
-  const menu = $('#explorer-menu');
-  menu.innerHTML = `${type !== 'file' ? '<button type="button" role="menuitem" data-fs-action="create-file">New File</button><button type="button" role="menuitem" data-fs-action="create-directory">New Folder</button>' : ''}${type !== 'root' ? '<button type="button" role="menuitem" data-fs-action="rename">Rename</button><button type="button" role="menuitem" data-fs-action="delete">Move to Trash</button>' : ''}`;
-  menu.dataset.path = path; menu.dataset.type = type; menu.classList.remove('hidden');
-  menu.style.left = `${Math.min(x, window.innerWidth - menu.offsetWidth - 8)}px`;
-  menu.style.top = `${Math.min(y, window.innerHeight - menu.offsetHeight - 8)}px`;
-  menu.querySelector('button')?.focus();
-}
 function pathWithin(path, parent) { return path === parent || path.startsWith(`${parent}/`); }
 function affectedDirty(path) { return state.tabs.some(tab => pathWithin(tab.path, path) && tab.model && tab.model.getValue() !== tab.savedContent); }
 async function explorerMutation(action, path, newPath = '') {
@@ -1272,11 +1266,7 @@ async function explorerMutation(action, path, newPath = '') {
           ' will move to Commonroom Trash. You can undo this action.' +
           (preview.restricted ? ' Some contents are inaccessible and may change without detection. Cancel and restore read access to check everything first.' : ''),
         action: 'Move to Trash',
-        returnTo: () => {
-          const row = [...document.querySelectorAll('#file-tree [data-file], #file-tree [data-folder]')]
-            .find(el => el.dataset.file === path || el.dataset.folder === path);
-          return preview.directory ? row?.querySelector('summary') : row;
-        },
+        returnTo: () => menus.trigger({ type: preview.directory ? 'directory' : 'file', path }),
       });
       if (!accepted || projectId !== state.project) return;
       if (affectedDirty(path) || state.saving) return notice('Save or close unsaved tabs in this path first.', 'error');
@@ -1330,7 +1320,6 @@ async function explorerMutation(action, path, newPath = '') {
 }
 function startExplorerAction(action, path = '', type = 'root') {
   if (explorerMutationBusy) return;
-  closeExplorerMenu();
   if (action === 'delete') { explorerMutation(action, path); return; }
   explorerAction = { action, path, type, projectId: state.project };
   const form = $('#explorer-form'), name = $('#explorer-name');
@@ -1338,8 +1327,6 @@ function startExplorerAction(action, path = '', type = 'root') {
   form.querySelector('button[type="submit"]').textContent = action === 'rename' ? 'Rename' : 'Create';
   form.classList.remove('hidden'); name.value = action === 'rename' ? path.split('/').at(-1) : ''; name.focus(); name.select();
 }
-$('#explorer-add').onclick = event => { const rect = event.currentTarget.getBoundingClientRect(); showExplorerMenu(rect.left, rect.bottom, '', 'root'); };
-$('#explorer-menu').addEventListener('click', event => { const action = event.target.closest('[data-fs-action]')?.dataset.fsAction; if (action) startExplorerAction(action, $('#explorer-menu').dataset.path, $('#explorer-menu').dataset.type); });
 $('#explorer-cancel').onclick = () => { explorerAction = null; $('#explorer-form').classList.add('hidden'); };
 $('#explorer-form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -1353,42 +1340,9 @@ $('#explorer-form').addEventListener('submit', async event => {
   explorerAction = null; $('#explorer-form').classList.add('hidden');
   await explorerMutation(action, action === 'rename' ? path : destination, destination);
 });
-$('#explorer-menu').addEventListener('keydown', event => {
-  const buttons = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
-  const index = buttons.indexOf(event.target);
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    const { path, type } = event.currentTarget.dataset;
-    closeExplorerMenu();
-    const row = [...document.querySelectorAll('#file-tree [data-file], #file-tree [data-folder]')]
-      .find(el => el.dataset.file === path || el.dataset.folder === path);
-    (type === 'directory' ? row?.querySelector('summary') : row || $('#explorer-add'))?.focus();
-  } else if (event.key === 'Home' || event.key === 'End') {
-    event.preventDefault();
-    buttons.at(event.key === 'Home' ? 0 : -1)?.focus();
-  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    event.preventDefault();
-    buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
-  }
-});
-$('#file-tree').addEventListener('keydown', event => {
-  if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
-  const row = event.target.closest('summary, [data-file]');
-  if (!row) return;
-  event.preventDefault();
-  const rect = row.getBoundingClientRect();
-  showExplorerMenu(rect.left, rect.bottom, row.dataset.file || row.closest('[data-folder]').dataset.folder,
-    row.dataset.file ? 'file' : 'directory');
-});
-$('#file-tree').addEventListener('contextmenu', event => {
-  const file = event.target.closest('[data-file]'), folder = event.target.closest('[data-folder]');
-  event.preventDefault(); showExplorerMenu(event.clientX, event.clientY, file?.dataset.file || folder?.dataset.folder || '', file ? 'file' : folder ? 'directory' : 'root');
-});
-document.addEventListener('click', event => { if (!event.target.closest('#explorer-menu, #explorer-add')) closeExplorerMenu(); });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || event.defaultPrevented || $('dialog[open]')) return;
-  if (!$('#explorer-menu').classList.contains('hidden')) closeExplorerMenu();
-  else if (explorerAction) $('#explorer-cancel').click();
+  if (explorerAction) $('#explorer-cancel').click();
   else if ($('.explorer').classList.contains('mobile-open')) {
     $('.explorer').classList.remove('mobile-open');
     $('#files-toggle').focus();
@@ -1400,14 +1354,16 @@ $('#file-tree').addEventListener('click', e => {
   const file = e.target.closest('[data-file]')?.dataset.file;
   if (file) { $('.explorer').classList.remove('mobile-open'); openFile(file); }
 });
-installTabMenu($('#file-tabs'), {
+installTabNavigation($('#file-tabs'), closeTab);
+const menus = mountMenus($('#workspace-menus'), $('#file-tabs'), $('#file-tree'), $('#explorer-add'), {
+  file: startExplorerAction,
   tabs: () => state.tabs, active: activeTab, close: closeTab,
   changed() { persistTabs(); renderTabs(); },
 });
 $('#file-tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]')?.dataset.closeTab; if (close) { closeTab(close); return; } const file = e.target.closest('[data-tab]')?.dataset.tab; if (file) openFile(file); });
 $('#files-toggle').onclick = () => $('.explorer').classList.toggle('mobile-open');
 const projectSearch = mountSearch($('#search-panel'), $('#quick-open'), {
-  prepare() { closeExplorerMenu(); },
+  prepare() { menus.dismiss(); },
   focusEditor() { if (activeTab()) focusFile(activeTab()); else $('#find-file').focus(); },
   search(mode, query, signal) {
     const project = state.project, checkout = state.projects.find(p => p.id === project)?.linkScope;

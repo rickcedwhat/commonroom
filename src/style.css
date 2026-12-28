@@ -264,3 +264,4 @@
 .agent-session > div > button:disabled { color:var(--muted); cursor:default }
 .agent-session > div > button[aria-current=true] { background:var(--accent-soft); font-weight:600 }
 .agent-session .agent-intent[data-current=true] { color:var(--amber); font-weight:600 }
+.workspace-menu { max-height:calc(100dvh - 16px); max-width:calc(100vw - 16px); overflow:auto }
