@@ -1707,6 +1707,18 @@ test('missing draft downloads preserve the original text and keep the draft', as
 test.describe('Workspace action menus', () => {
   test.use({ seedTree: true });
 
+  test('resizing dismisses the Explorer menu when its sidebar disappears', async ({ page, workspace }) => {
+    const file = page.locator('[data-file="file-0.ts"]');
+    const menu = page.getByRole('menu', { name: 'Explorer actions' });
+    await file.click({ button: 'right' });
+    await expect(menu).toBeVisible();
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await expect(menu).toBeVisible();
+    await page.setViewportSize({ width: 850, height: 800 });
+    await expect(file).toBeHidden();
+    await expect(menu).toHaveCount(0);
+  });
+
   test('tab actions preserve keyboard focus across refresh and protect pinned tabs', async ({ page, workspace }) => {
     const demo = page.locator('[data-tab="demo.ts"]');
     const menu = page.getByRole('menu', { name: 'File tab actions' });

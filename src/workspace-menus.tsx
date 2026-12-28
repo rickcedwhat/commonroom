@@ -60,13 +60,14 @@ function actionsFor(target: Target, workspace: Workspace): Action[] {
 }
 
 interface Props {
+  trigger(target: Target): Element | undefined | null;
   menu: Menu;
   actions: Action[];
   choose(action: Action): void;
   dismiss(restore?: boolean): void;
 }
 
-function WorkspaceMenu({ menu, actions, choose, dismiss }: Props) {
+function WorkspaceMenu({ menu, actions, choose, dismiss, trigger }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const tabs = menu.target.type === 'tab';
   useLayoutEffect(() => {
@@ -75,20 +76,27 @@ function WorkspaceMenu({ menu, actions, choose, dismiss }: Props) {
       el.style.left = Math.max(0, Math.min(menu.x, innerWidth - el.offsetWidth - 8)) + 'px';
       el.style.top = Math.max(0, Math.min(menu.y, innerHeight - el.offsetHeight - 8)) + 'px';
     }
+    function resize() {
+      if (!tabs && !trigger(menu.target)?.getClientRects().length) {
+        dismiss();
+        return;
+      }
+      place();
+    }
     function outside(event: Event) {
       if (event.target instanceof Node && !el.contains(event.target)) dismiss();
     }
     place();
     el.querySelector('button')?.focus({ preventScroll: true });
-    window.addEventListener('resize', place);
+    window.addEventListener('resize', resize);
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('focusin', outside);
     return () => {
-      window.removeEventListener('resize', place);
+      window.removeEventListener('resize', resize);
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('focusin', outside);
     };
-  }, [menu, dismiss]);
+  }, [menu, dismiss, tabs, trigger]);
 
   return <div ref={ref} className="explorer-menu workspace-menu" id={tabs ? undefined : 'explorer-menu'}
     role="menu" aria-label={tabs ? 'File tab actions' : 'Explorer actions'} onKeyDown={event => {
@@ -145,7 +153,7 @@ export function mountMenus(container: HTMLElement, strip: HTMLElement, tree: HTM
       return;
     }
     flushSync(() => root.render(<WorkspaceMenu menu={menu} actions={actionsFor(target, workspace)}
-      choose={choose} dismiss={dismiss}/>));
+      choose={choose} dismiss={dismiss} trigger={trigger}/>));
     if (document.activeElement === document.body || container.querySelector('button:disabled:focus'))
       container.querySelector('button')?.focus();
   }
