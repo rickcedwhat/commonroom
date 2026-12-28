@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
 import type { ContextNote } from './sidebar-api';
 import './context-panel.css';
 
@@ -72,7 +71,7 @@ function History({ model, focus }: { model: Model; focus: string }) {
   </div>;
 }
 
-function ContextPanel({ model }: { model: Model }) {
+export function ContextPanel({ model }: { model: Model }) {
   const [history, showHistory] = useState<string | null>(null);
   const { draft, change, submit, busy, notes } = model;
   const { target, action } = draft;
@@ -124,12 +123,4 @@ function ContextPanel({ model }: { model: Model }) {
       </form>
     </>}
   </>;
-}
-
-export function mountContext(container: HTMLElement) {
-  const root = createRoot(container);
-  return {
-    render(model: Model) { root.render(<ContextPanel key={model.project} model={model} />); },
-    unmount() { root.unmount(); },
-  };
 }

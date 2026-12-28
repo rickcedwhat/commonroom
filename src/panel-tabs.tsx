@@ -40,7 +40,7 @@ function PanelTabs({ active, onSelect }: TabProps) {
   ))}</>;
 }
 
-// This container is a sibling of the legacy panel content, never inside its innerHTML.
+// Keep tab focus independent of the active panel’s lifetime.
 export function mountPanelTabs(container: HTMLElement, onSelect: TabProps['onSelect']) {
   const root = createRoot(container);
   let current: Panel | undefined;

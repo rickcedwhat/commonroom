@@ -14,6 +14,7 @@ interface TreeProps {
   current: string;
   pending: Set<string>;
   folders: Map<string, boolean>;
+  open(path: string): void;
   toggle: (path: string, open: boolean) => void;
 }
 
@@ -29,7 +30,7 @@ export function FileIcon({ name }: { name: string }) {
     <svg viewBox="0 0 16 16"><path d="M3 1.5h6l4 4v9H3zM9 2v4h4"/></svg>}</span>;
 }
 
-function Tree({ entries, pending, current, folders, toggle }: TreeProps) {
+function Tree({ entries, pending, current, folders, open: openFile, toggle }: TreeProps) {
   const counts = new Map<string, number>();
   for (const path of pending) {
     for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) {
@@ -42,7 +43,7 @@ function Tree({ entries, pending, current, folders, toggle }: TreeProps) {
     const label = <span className="tree-file-name">{name}</span>;
     if (item.type === 'file') {
       const changed = pending.has(path);
-      return <button key={path} data-file={path} className={'tree-file' + (current === path ? ' active' : '')}
+      return <button key={path} data-file={path} onClick={() => openFile(path)} className={'tree-file' + (current === path ? ' active' : '')}
         aria-current={current === path ? 'page' : undefined} title={path + (changed ? ' · Pending review' : '')}>
         <FileIcon name={name}/>{label}
         {changed && <span className="change-dot" role="img" aria-label="Pending review"/>}
