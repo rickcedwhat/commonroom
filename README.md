@@ -20,6 +20,9 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 
 ## Editing and comments
 
+- **Files** toggles Explorer. Use Cmd/Ctrl+B to hide or restore it and Cmd/Ctrl+Shift+E to focus the active file in the tree. If your browser reserves a shortcut, use the Files button.
+- At 900 px and below, Files and the review panel share the available space. Opening one closes the other. Escape dismisses the active drawer after any open menu or dialog. Widen the window to restore your desktop panes.
+
 - For TypeScript files, Commonroom checks the active buffer against the nearest `tsconfig.json` inside the project. It uses Commonroom’s TypeScript version and reads other files and installed declarations from disk. Reopen the tab or edit the file to recheck after a dependency or config change. Dependencies outside the checkout, including external symlink targets, are unavailable. Without a config or if the local check fails, Monaco provides standalone diagnostics. Completions still come from Monaco.
 
 - With a file tab focused, Left and Right move between tabs in display order, including pinned files. Home and End jump to the first and last tabs. Enter or Space opens the focused file. Shift+F10 opens the menu for a file tab or Explorer row. Escape returns focus to the source.
