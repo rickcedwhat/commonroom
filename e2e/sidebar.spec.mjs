@@ -273,6 +273,13 @@ test.describe('pending Activity', () => {
       const path = new URL(request.url()).pathname;
       if (request.method() === 'POST' && path.startsWith('/api/review')) writes.push([path, request.postDataJSON()]);
     });
+    const tabs = page.getByRole('tablist', { name: 'Side panel' });
+    for (const name of ['Threads', 'Context', 'Activity', 'Threads', 'Activity']) {
+      await tabs.getByRole('tab', { name }).click();
+      const active = page.getByRole('tabpanel', { name });
+      await expect(active.locator(':scope > div')).toHaveCount(1);
+      await expect(active.locator(':scope > div')).toHaveClass(name.toLowerCase() + '-root');
+    }
     const panel = page.getByRole('tabpanel', { name: 'Activity' });
     await page.locator('#activity-all').click();
     const missing = panel.locator('[data-event-id="missing"]');

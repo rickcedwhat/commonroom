@@ -1,7 +1,6 @@
 import { ReviewPanel, type Walk } from './review-panel';
 import { Comparison } from './comparison';
 import { Fragment, useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
 import type { ActivityEvent, AgentSession, Edit, SidebarResponses, Thread } from './sidebar-api';
 import { describe, historyEvents, join, summaryFiles, visibleEvents } from './activity.js';
 import { Time } from './time-stamp';
@@ -140,7 +139,7 @@ function SessionList({ model, paths }: { model: ActivityProps; paths: Map<string
   </section>;
 }
 
-function ActivityPanel({ model }: { model: ActivityProps }) {
+export function ActivityPanel({ model }: { model: ActivityProps }) {
   const [comparison, compare] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const close = useCallback(() => setMenu(null), []);
@@ -281,12 +280,4 @@ function ActivityPanel({ model }: { model: ActivityProps }) {
       paths={paths} close={() => compare(null)} open={path => model.onLocation(path, 1, 1, false)} />}
     {menu && <ActivityMenu menu={menu} model={model} close={close} />}
   </>;
-}
-
-export function mountActivity(container: HTMLElement) {
-  const root = createRoot(container);
-  return {
-    render(model: ActivityProps) { root.render(<ActivityPanel key={model.project} model={model} />); },
-    unmount() { root.unmount(); },
-  };
 }

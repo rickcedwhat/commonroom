@@ -1,5 +1,4 @@
 import { Fragment, useLayoutEffect, useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
 import type { Thread } from './sidebar-api';
 import { pendingRequest, threadStatus, threadViews } from './threads.js';
 import { Time } from './time-stamp';
@@ -257,16 +256,8 @@ function ThreadDetail({ model, thread }: { model: ThreadsModel; thread: Thread }
   </div>;
 }
 
-function ThreadsPanel({ model }: { model: ThreadsModel }) {
+export function ThreadsPanel({ model }: { model: ThreadsModel }) {
   useLayoutEffect(() => { model.onPreview(); });
   const thread = model.threads.find(t => t.id === model.selected);
   return thread ? <ThreadDetail key={thread.id} model={model} thread={thread} /> : <Inbox model={model} />;
-}
-
-export function mountThreads(container: HTMLElement) {
-  const root = createRoot(container);
-  return {
-    render(model: ThreadsModel) { root.render(<ThreadsPanel key={model.project} model={model} />); },
-    unmount() { root.unmount(); },
-  };
 }

@@ -1,12 +1,10 @@
+import { mountSidebar } from './sidebar';
 import { isUnsupportedMedia, fileExtension } from '../lib/media.mjs';
 import { mountSearch } from './search';
 import { installDiagnostics } from './diagnostics';
-import { mountContext } from './context-panel.tsx';
 import { mountFeedback } from './workspace-feedback';
 import { mountPanelTabs } from './panel-tabs.tsx';
 import { readSidebar } from './sidebar-api.ts';
-import { mountActivity } from './activity-panel.tsx';
-import { mountThreads } from './threads-panel.tsx';
 import { installTimes } from './time.js';
 import { mountShell } from './workspace-shell';
 import { folderChain } from './explorer.js';
@@ -75,6 +73,7 @@ const updateShell = mountShell($('#app'), {
   },
 });
 
+const sidebar = mountSidebar($('#panel-content'));
 const renderPanelTabs = mountPanelTabs($('.panel-tabs'), panel => {
   state.activeThread = null;
   showPanel(panel);
@@ -282,7 +281,7 @@ async function compareActiveTab() {
   finally { updateShell({ comparing: false }); }
 }
 
-const drawTabs = mountFileTabs($('#file-tabs'));
+const drawTabs = mountFileTabs($('#file-tabs'), { open: openFile, close: closeTab });
 function renderTabs() {
   updateShell({ file: state.file, conflict: !!activeTab()?.conflict });
   drawTabs(state.tabs.map(tab => ({
@@ -342,6 +341,10 @@ const drawFiles = mountFileTree($('#file-tree'));
 const drawLinks = mountProjectLinks($('#project-links'), confirmAction, message => notice(message, 'error'));
 function renderTree() {
   drawFiles({
+    open(path) {
+      $('.explorer').classList.remove('mobile-open');
+      openFile(path);
+    },
     entries: state.tree, current: state.file, folders: folderStates,
     pending: new Set(state.pending.map(event => event.path).filter(Boolean)),
     toggle(path, open) { setFolders([path], open); renderTree(); },
@@ -371,7 +374,6 @@ const draftsByTarget = panelDrafts();
 const submitting = new Set();
 const draftKey = (kind, ...target) => JSON.stringify([state.project, kind, ...target]);
 const threadScroll = new Map();
-let threadsRoot = null;
 let replySent = 0;
 
 function markRead(thread, messages) {
@@ -383,10 +385,10 @@ function markRead(thread, messages) {
 }
 
 function renderThreads() {
-  if (!threadsRoot) return;
+  if (state.panel !== 'threads') return;
   const { project, threads, activeThread, file, anchor } = state;
   const replyKey = id => JSON.stringify([project, 'reply', id]);
-  threadsRoot.render({
+  sidebar.threads({
     project, file, threads, visible: state.panelOpen, selected: activeThread,
     scope: state.threadsScope, filter: state.threadFilter, scroll: threadScroll,
     unread: unreadReplies, onRead: markRead, onPreview: syncThreadPreview,
@@ -534,16 +536,15 @@ async function changeThreadStatus(thread) {
   }
 }
 
-let contextRoot = null;
 const contextDrafts = new Map();
 function renderContext() {
-  if (!contextRoot) return;
+  if (state.panel !== 'context') return;
   const { project, contextNotes: notes } = state;
   const key = draftKey('context');
   if (!contextDrafts.has(project)) contextDrafts.set(project, { create: { title: '', text: '' } });
   const drafts = contextDrafts.get(project);
   const redraw = () => { if (state.project === project) renderContext(); };
-  contextRoot.render({
+  sidebar.context({
     project, notes, historyRevision: state.historyRevision, draft: drafts.edit || drafts.create, busy: submitting.has(key),
     loadHistory: () => api('/api/context?history=1&project=' + encodeURIComponent(project)),
     change(next) {
@@ -583,46 +584,11 @@ function renderPanel() {
   renderPanelTabs(state.panel);
   const panel = $('#panel-content');
   panel.setAttribute('aria-labelledby', 'panel-tab-' + state.panel);
-  if (state.panel !== 'context' && contextRoot) {
-    contextRoot.unmount();
-    contextRoot = null;
-  }
-  if (state.panel !== 'threads' && threadsRoot) {
-    threadsRoot.unmount();
-    threadsRoot = null;
-  }
   panel.classList.toggle('inbox-layout', state.panel === 'threads');
   panel.classList.toggle('activity-layout', state.panel === 'activity');
-  if (state.panel === 'activity') {
-    if (!activityRoot) {
-      const host = document.createElement('div');
-      host.className = 'activity-root';
-      panel.replaceChildren(host);
-      activityRoot = mountActivity(host);
-    }
-    renderActivity();
-    syncThreadPreview();
-    return;
-  }
-  activityRoot?.unmount();
-  activityRoot = null;
-  if (state.panel === 'threads') {
-    if (!threadsRoot) {
-      const host = document.createElement('div');
-      host.className = 'threads-root';
-      panel.replaceChildren(host);
-      threadsRoot = mountThreads(host);
-    }
-    renderThreads();
-    return;
-  }
-  if (!contextRoot) {
-    const host = document.createElement('div');
-    host.className = 'context-root';
-    panel.replaceChildren(host);
-    contextRoot = mountContext(host);
-  }
-  renderContext();
+  if (state.panel === 'threads') return renderThreads();
+  if (state.panel === 'activity') renderActivity();
+  else renderContext();
   syncThreadPreview();
 }
 function showPanel(panel) { state.panel = panel; state.panelOpen = true; updateShell({ panelOpen: state.panelOpen }); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); const list = $('#panel-content .activity-list'); if (list) list.scrollTop = 0; else $('#panel-content').scrollTop = 0; editor.layout(); }
@@ -1324,19 +1290,12 @@ document.addEventListener('keydown', event => {
     $('#files-toggle').focus();
   }
 });
-$('#file-tree').addEventListener('click', e => {
-  const folder = e.target.closest('summary')?.closest('details.folder');
-  if (folder) return;
-  const file = e.target.closest('[data-file]')?.dataset.file;
-  if (file) { $('.explorer').classList.remove('mobile-open'); openFile(file); }
-});
 installTabNavigation($('#file-tabs'), closeTab);
 const menus = mountMenus($('#workspace-menus'), $('#file-tabs'), $('#file-tree'), $('#explorer-add'), {
   file: startExplorerAction,
   tabs: () => state.tabs, active: activeTab, close: closeTab,
   changed() { persistTabs(); renderTabs(); },
 });
-$('#file-tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]')?.dataset.closeTab; if (close) { closeTab(close); return; } const file = e.target.closest('[data-tab]')?.dataset.tab; if (file) openFile(file); });
 const projectSearch = mountSearch($('#search-panel'), $('#quick-open'), {
   prepare() { menus.dismiss(); },
   focusEditor() { if (activeTab()) focusFile(activeTab()); else $('#find-file').focus(); },
@@ -1567,7 +1526,6 @@ async function walkAction(action, path) {
 }
 
 const reviewingProjects = new Set();
-let activityRoot = null;
 
 async function reviewActivity(project, action) {
   if (state.project !== project || reviewingProjects.has(project)) return;
@@ -1608,9 +1566,9 @@ async function reviewActivity(project, action) {
 }
 
 function renderActivity() {
-  if (!activityRoot) return;
+  if (state.panel !== 'activity') return;
   const { project, file, platform, tree, threads, pending, events, summaries, sessions, counts, undoId, showHistory } = state;
-  activityRoot.render({
+  sidebar.activity({
     project, file, platform, tree, threads, pending, events, summaries, sessions, counts, undoId, showHistory,
     walk: walkModel(), onStartReview: startWalk, queueUnconfirmed: state.queueUnconfirmed,
     collapsed: new Set(collapsedActivity), busy: reviewingProjects.has(project) || !!walk?.loading,

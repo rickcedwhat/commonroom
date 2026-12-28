@@ -9,7 +9,12 @@ interface Tab {
   status: 'Conflict' | 'Unsaved' | '';
 }
 
-function FileTabs({ tabs, current }: { tabs: Tab[]; current: string }) {
+interface Actions {
+  open(path: string): void;
+  close(path: string): void;
+}
+
+function FileTabs({ tabs, current, actions }: { tabs: Tab[]; current: string; actions: Actions }) {
   const parents = tabParents(tabs);
   function region(pinned: boolean) {
     return <div className={'tab-region ' + (pinned ? 'pinned-tabs' : 'regular-tabs')} role="presentation">
@@ -20,7 +25,7 @@ function FileTabs({ tabs, current }: { tabs: Tab[]; current: string }) {
         return <div key={path} role="presentation"
           className={'file-tab' + (selected ? ' active' : '') + (status === 'Conflict' ? ' conflict' : '')}>
           <button type="button" role="tab" aria-haspopup="menu" aria-selected={selected}
-            data-tab={path} aria-label={label} title={path}>
+            data-tab={path} onClick={() => actions.open(path)} aria-label={label} title={path}>
             {pinned && <svg className="pin" viewBox="0 0 16 16" role="img" aria-label="Pinned">
               <path d="M5 1h6v2l-1 1v4l3 2v1H8.6L8 16l-.6-5H3v-1l3-2V4L5 3z"/>
             </svg>}
@@ -29,7 +34,7 @@ function FileTabs({ tabs, current }: { tabs: Tab[]; current: string }) {
             {parents[index] && <span className="tab-parent">· {parents[index]}</span>}
             {status && <span className="tab-indicator" title={status} aria-label={status}/>}
           </button>
-          <button type="button" className="tab-close" data-close-tab={path}
+          <button type="button" className="tab-close" data-close-tab={path} onClick={() => actions.close(path)}
             aria-label={'Close ' + path} title={'Close ' + path}>×</button>
         </div>;
       })}
@@ -38,10 +43,10 @@ function FileTabs({ tabs, current }: { tabs: Tab[]; current: string }) {
   return <>{region(true)}{region(false)}</>;
 }
 
-export function mountFileTabs(strip: HTMLElement) {
+export function mountFileTabs(strip: HTMLElement, actions: Actions) {
   const root = createRoot(strip);
   function render(tabs: Tab[], current: string) {
-    flushSync(() => root.render(<FileTabs tabs={tabs} current={current}/>));
+    flushSync(() => root.render(<FileTabs tabs={tabs} current={current} actions={actions}/>));
     revealActiveTab(strip);
   }
   // Install both scroll regions before the tab menu attaches its ResizeObserver.
