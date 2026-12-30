@@ -10,6 +10,7 @@ interface ShellState {
   questions: string;
   file: string;
   panelOpen: boolean;
+  filesOpen: boolean;
   conflict: boolean;
   comparing: boolean;
 }
@@ -27,7 +28,7 @@ interface Actions {
 // Keep the hosts for Monaco, the panel roots and their controllers stable across updates.
 const explorer = (
   <>
-    <aside className="explorer">
+    <aside id="explorer" className="explorer">
       <div className="explorer-head">
         <span>Explorer</span>
         <span className="explorer-head-actions">
@@ -192,7 +193,11 @@ function WorkspaceShell({ actions, state }: { actions: Actions; state: ShellStat
       <button
         id="files-toggle"
         onClick={actions.toggleFiles}
-        className="top-action mobile-files"
+        className="top-action files-toggle"
+        aria-controls="explorer"
+        aria-expanded={state.filesOpen}
+        aria-keyshortcuts="Meta+B Control+B Meta+Shift+E Control+Shift+E"
+        title="Toggle Explorer (Cmd/Ctrl+B) · Focus Explorer (Cmd/Ctrl+Shift+E)"
         type="button"
       >
         Files
@@ -203,7 +208,7 @@ function WorkspaceShell({ actions, state }: { actions: Actions; state: ShellStat
       <button id="recover" className="top-action" onClick={actions.recover} hidden={!drafts}>
         Recover drafts ({drafts})
       </button>
-      <button id="questions-shortcut" onClick={actions.questions} className="top-action" type="button">
+      <button id="questions-shortcut" aria-controls="side-panel" onClick={actions.questions} className="top-action" type="button">
         <span id="question-count" title="Project questions">
           {questions}
         </span>
@@ -279,7 +284,7 @@ export function mountShell(container: HTMLElement, actions: Actions) {
     drafts: 0,
     questions: 'Questions',
     file: '',
-    panelOpen: true,
+    panelOpen: true, filesOpen: true,
     conflict: false,
     comparing: false,
   };

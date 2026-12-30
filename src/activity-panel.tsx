@@ -68,7 +68,7 @@ function ActivityMenu({ menu, model, close }: {
     const outside = (event: Event) => {
       if (event.target instanceof Node && !element.contains(event.target) && !trigger.contains(event.target)) close();
     };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); close(); } };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('focusin', outside);
     document.addEventListener('keydown', escape);

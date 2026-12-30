@@ -18,7 +18,7 @@ test('an uncertain thread stays selected when an earlier file load finishes', as
     source.slice(source.indexOf('async function openThread('), source.indexOf('function openComposer(')),
     'openThread',
   ].join('\n'), {
-    state, clearTimeout, activeTab: () => null, renderTabs() {}, clearNotice() {}, persistTabs() {},
+    state, clearTimeout, closeDrawer() {}, activeTab: () => null, renderTabs() {}, clearNotice() {}, persistTabs() {},
     api: () => pending, fileQuery: file => file, isImageFile: () => false, isUnsupportedMedia: () => false,
     showPanel: () => selected.push(state.activeThread), updateUrl() {},
     notice: message => selected.push(message),
@@ -44,7 +44,7 @@ for (const outcome of ['success', 'error']) {
     const state = { project: 'test', file: '', tabs: [], openRequestId: 0, loading: false };
     const openFile = vm.runInNewContext(`${source.slice(start, end)}\nopenFile`, {
       state,
-      activeTab: () => null,
+      closeDrawer() {}, activeTab: () => null,
       clearTimeout: () => {},
       renderTabs: () => {},
       clearNotice: () => {},

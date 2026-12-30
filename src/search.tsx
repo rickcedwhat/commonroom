@@ -11,6 +11,7 @@ type Actions = {
   search(mode: Mode, query: string, signal: AbortSignal): Promise<Response>;
   open(result: Result): void;
   prepare(): void;
+  closeDrawer(): void;
   focusEditor(): void;
 };
 type Snapshot = { response: Response; index: number; collapsed: Set<string> };
@@ -152,7 +153,6 @@ export function mountSearch(side: HTMLElement, dialog: HTMLDialogElement, action
     if (!explorer.classList.contains('searching')) panelOrigin = dialog.open ? origin : document.activeElement as HTMLElement;
     actions.prepare();
     if (fromPalette) { sideQuery = queries.text; closePalette(); }
-    if (matchMedia('(max-width:900px)').matches) explorer.classList.add('mobile-open');
     if (!explorer.classList.contains('searching') || fromPalette) {
       explorer.classList.add('searching');
       panelVersion++;
@@ -161,7 +161,7 @@ export function mountSearch(side: HTMLElement, dialog: HTMLDialogElement, action
           hidePanel();
           if (panelOrigin?.isConnected && panelOrigin.getClientRects().length && !explorer.contains(panelOrigin)) panelOrigin.focus();
           else actions.focusEditor();
-          explorer.classList.remove('mobile-open');
+          actions.closeDrawer();
         }} switchMode={next => next === 'files' ? hidePanel() : focus(side)} />));
     }
     focus(side);
@@ -193,6 +193,7 @@ export function mountSearch(side: HTMLElement, dialog: HTMLDialogElement, action
     }
   }, true);
   return {
+    showFiles: hidePanel,
     quick: () => showPalette('files'), search: () => showPanel(),
     reset() { closePalette(); hidePanel(); sideQuery = queries.files = queries.text = ''; origin = null; },
   };

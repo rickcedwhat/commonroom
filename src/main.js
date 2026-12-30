@@ -62,7 +62,7 @@ const updateShell = mountShell($('#app'), {
   switchProject, reveal: revealFolder, compare: compareActiveTab,
   openPanel: () => showPanel(state.panel), closePanel: hidePanel,
   recover: () => recovery.list(recoverable),
-  toggleFiles: () => $('.explorer').classList.toggle('mobile-open'),
+  toggleFiles,
   questions() {
     state.activeThread = null;
     state.anchor = null;
@@ -94,6 +94,16 @@ installDiagnostics(editor, () => ({
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => monaco.editor.setTheme(e.matches ? 'vs-dark' : 'vs'));
 
 const workArea = $('.work-area');
+const narrow = matchMedia('(max-width: 900px)');
+const desktop = { files: true, panel: true };
+let drawer = null;
+let panelOrigin = null;
+function filesVisible() {
+  return narrow.matches ? drawer === 'files' : desktop.files;
+}
+function otherWidth(pane) {
+  return pane === 'explorer' ? (state.panelOpen ? paneWidths.panel : 0) : (filesVisible() ? paneWidths.explorer : 0);
+}
 const paneWidths = {
   explorer: Number(storageGet('commonroom-explorer-width')) || 234,
   panel: Number(storageGet('commonroom-panel-width')) || 326,
@@ -103,7 +113,7 @@ const paneLimits = { explorer: [170, 500], panel: [240, 600] };
 function updatePaneBounds() {
   for (const pane of ['explorer', 'panel']) {
     const [minimum, maximum] = paneLimits[pane];
-    const other = pane === 'explorer' ? ($('#side-panel').classList.contains('collapsed') ? 0 : paneWidths.panel) : paneWidths.explorer;
+    const other = otherWidth(pane);
     const available = workArea.clientWidth - other - 320 - 10;
     const handle = $(`#${pane}-resizer`);
     handle.setAttribute('aria-valuemin', String(minimum));
@@ -113,7 +123,7 @@ function updatePaneBounds() {
 }
 function setPaneWidth(pane, width, persist = false) {
   const [minimum, maximum] = paneLimits[pane];
-  const other = pane === 'explorer' ? ($('#side-panel').classList.contains('collapsed') ? 0 : paneWidths.panel) : paneWidths.explorer;
+  const other = otherWidth(pane);
   const available = workArea.clientWidth - other - 320 - 10;
   paneWidths[pane] = Math.max(minimum, Math.min(maximum, available, Math.round(width)));
   workArea.style.setProperty(`--${pane === 'explorer' ? 'explorer' : 'panel'}-width`, `${paneWidths[pane]}px`);
@@ -147,13 +157,66 @@ for (const pane of ['explorer', 'panel']) {
     setPaneWidth(pane, paneWidths[pane] + direction * (pane === 'panel' ? -10 : 10), true);
   });
 }
-setPaneWidth('explorer', paneWidths.explorer);
-setPaneWidth('panel', paneWidths.panel);
-window.addEventListener('resize', () => {
-  if (matchMedia('(max-width: 900px)').matches) return;
-  setPaneWidth('explorer', preferredWidths.explorer);
-  setPaneWidth('panel', preferredWidths.panel);
+function layoutPanes() {
+  if (!narrow.matches) {
+    setPaneWidth('explorer', preferredWidths.explorer);
+    setPaneWidth('panel', preferredWidths.panel);
+  }
+  editor.layout();
+}
+function syncPanes() {
+  const previous = state.panelOpen;
+  state.panelOpen = narrow.matches ? drawer === 'panel' : desktop.panel;
+  workArea.classList.toggle('files-hidden', !desktop.files);
+  $('.explorer').classList.toggle('mobile-open', narrow.matches && filesVisible());
+  updateShell({ filesOpen: filesVisible(), panelOpen: state.panelOpen });
+  if (previous !== state.panelOpen && !state.panelOpen) {
+    renderThreads();
+    syncThreadPreview();
+  }
+  layoutPanes();
+}
+function setPaneVisible(pane, visible) {
+  if (narrow.matches) {
+    if (visible) drawer = pane;
+    else if (drawer === pane) drawer = null;
+  } else desktop[pane] = visible;
+  syncPanes();
+}
+function closeDrawer() {
+  if (narrow.matches && drawer) {
+    drawer = null;
+    syncPanes();
+  }
+}
+function focusWorkspace() {
+  if (activeTab()) focusFile(activeTab());
+  else $('#files-toggle').focus();
+}
+function focusExplorer() {
+  setPaneVisible('files', true);
+  projectSearch.showFiles();
+  $('#back-to-files')?.click();
+  const tree = $('#file-tree');
+  const active = tree.querySelector('.tree-file.active');
+  if (active && !active.getClientRects().length) {
+    setFolders(folderChain(state.file).slice(0, -1), true);
+    renderTree();
+  }
+  (tree.querySelector('.tree-file.active') || tree.querySelector('summary, [data-file]') || tree).focus();
+}
+function toggleFiles() {
+  if (!filesVisible()) return focusExplorer();
+  setPaneVisible('files', false);
+  if (narrow.matches) $('#files-toggle').focus();
+  else focusWorkspace();
+}
+narrow.addEventListener('change', () => {
+  drawer = null;
+  syncPanes();
+  if (state.panelOpen) renderPanel();
 });
+window.addEventListener('resize', layoutPanes);
 
 const { notice, clearNotice, confirmAction } = mountFeedback($('#workspace-feedback'));
 function updateUrl() {
@@ -304,10 +367,7 @@ function setFolders(paths, open) {
   storageSet(folderStorageKey(), JSON.stringify(Object.fromEntries(next)));
 }
 function missingLocation(message) {
-  if (window.matchMedia('(max-width: 900px)').matches) {
-    $('.explorer').classList.remove('mobile-open');
-    if (state.panelOpen) hidePanel();
-  }
+  closeDrawer();
   notice(message);
 }
 function revealFolder(path) {
@@ -319,7 +379,8 @@ function revealFolder(path) {
     missingLocation(path + ' is no longer in Explorer.');
     return;
   }
-  if (window.matchMedia('(max-width: 900px)').matches) $('.explorer').classList.add('mobile-open');
+  projectSearch.showFiles();
+  setPaneVisible('files', true);
   setFolders(chain, true);
   renderTree();
   const row = folders.get(path).querySelector('summary');
@@ -342,7 +403,6 @@ const drawLinks = mountProjectLinks($('#project-links'), confirmAction, message 
 function renderTree() {
   drawFiles({
     open(path) {
-      $('.explorer').classList.remove('mobile-open');
       openFile(path);
     },
     entries: state.tree, current: state.file, folders: folderStates,
@@ -591,8 +651,23 @@ function renderPanel() {
   else renderContext();
   syncThreadPreview();
 }
-function showPanel(panel) { state.panel = panel; state.panelOpen = true; updateShell({ panelOpen: state.panelOpen }); setPaneWidth('explorer', preferredWidths.explorer); setPaneWidth('panel', preferredWidths.panel); renderPanel(); const list = $('#panel-content .activity-list'); if (list) list.scrollTop = 0; else $('#panel-content').scrollTop = 0; editor.layout(); }
-function hidePanel() { state.panelOpen = false; renderThreads(); syncThreadPreview(); updateShell({ panelOpen: state.panelOpen }); setPaneWidth('explorer', preferredWidths.explorer); editor.layout(); }
+function showPanel(panel) {
+  const opening = narrow.matches && drawer !== 'panel';
+  if (opening) panelOrigin = document.activeElement;
+  state.panel = panel;
+  setPaneVisible('panel', true);
+  renderPanel();
+  ($('#panel-content .activity-list') || $('#panel-content')).scrollTop = 0;
+  if (opening && !$('#side-panel').contains(document.activeElement)) {
+    $('#panel-tab-' + panel)?.focus();
+  }
+}
+function hidePanel() {
+  setPaneVisible('panel', false);
+  if (narrow.matches && panelOrigin?.getClientRects().length && panelOrigin !== document.body) panelOrigin.focus();
+  else focusWorkspace();
+  panelOrigin = null;
+}
 let sideRequest = 0;
 async function refreshSide(renderExplorer = true, treeChanged = false) {
   const request = ++sideRequest;
@@ -895,6 +970,7 @@ function focusFile(tab) {
 }
 async function openFile(file, line = null, preserveFocus = false) {
   if (!file) return;
+  if (!preserveFocus) closeDrawer();
   const requestId = ++state.openRequestId;
   const projectId = state.project;
   if (file === state.file && (activeTab()?.model || activeTab()?.media)) {
@@ -1282,14 +1358,24 @@ $('#explorer-form').addEventListener('submit', async event => {
   explorerAction = null; $('#explorer-form').classList.add('hidden');
   await explorerMutation(action, action === 'rename' ? path : destination, destination);
 });
-document.addEventListener('keydown', event => {
+window.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || event.defaultPrevented || $('dialog[open]')) return;
-  if (explorerAction) $('#explorer-cancel').click();
-  else if ($('.explorer').classList.contains('mobile-open')) {
-    $('.explorer').classList.remove('mobile-open');
-    $('#files-toggle').focus();
-  }
+  if (filesVisible() && explorerAction) $('#explorer-cancel').click();
+  else if (drawer === 'files') toggleFiles();
+  else if (drawer === 'panel') hidePanel();
 });
+document.addEventListener('keydown', event => {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing || event.defaultPrevented ||
+      $('dialog[open]') || event.target.closest('input, textarea, select, [contenteditable=true]') && !$('#editor').contains(event.target)) return;
+  const key = event.key.toLowerCase();
+  if (key === 'b' && !event.shiftKey || key === 'e' && event.shiftKey) {
+    event.preventDefault();
+    event.stopPropagation();
+    menus.dismiss();
+    if (key === 'b') toggleFiles();
+    else focusExplorer();
+  }
+}, true);
 installTabNavigation($('#file-tabs'), closeTab);
 const menus = mountMenus($('#workspace-menus'), $('#file-tabs'), $('#file-tree'), $('#explorer-add'), {
   file: startExplorerAction,
@@ -1297,14 +1383,14 @@ const menus = mountMenus($('#workspace-menus'), $('#file-tabs'), $('#file-tree')
   changed() { persistTabs(); renderTabs(); },
 });
 const projectSearch = mountSearch($('#search-panel'), $('#quick-open'), {
-  prepare() { menus.dismiss(); },
-  focusEditor() { if (activeTab()) focusFile(activeTab()); else $('#find-file').focus(); },
+  prepare() { menus.dismiss(); setPaneVisible('files', true); },
+  closeDrawer,
+  focusEditor: focusWorkspace,
   search(mode, query, signal) {
     const project = state.project, checkout = state.projects.find(p => p.id === project)?.linkScope;
     return api('/api/search', { method: 'POST', signal, body: JSON.stringify({ project, checkout, mode, query }) });
   },
   async open({ path, line, column, match }) {
-    $('.explorer').classList.remove('mobile-open');
     const project = state.project, request = state.openRequestId + 1;
     await openFile(path, line);
     if (!line || project !== state.project || state.openRequestId !== request || state.file !== path) return;
@@ -1708,7 +1794,7 @@ async function pollWorkspace() {
 }
 async function init() {
   try {
-    if (window.innerWidth < 900) hidePanel();
+    syncPanes();
     const catalog = await api('/api/projects');
     state.projects = catalog.projects;
     state.platform = catalog.platform;
