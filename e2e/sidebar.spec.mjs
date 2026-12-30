@@ -2000,3 +2000,98 @@ test.describe('Workspace panes', () => {
     await expect(page.locator('#breadcrumbs [aria-current]')).toHaveText('very-long-component-name-to-test-overflow.tsx');
   });
 });
+
+test.describe('Workspace navigation', () => {
+  test.use({ seedTree: true });
+  test('focus Explorer reveals the active row under a closed folder', async ({ page, workspace }) => {
+    const file = page.locator('[data-file^="src/"]');
+    await file.click();
+    await expect(page.locator('#breadcrumbs')).toContainText('very-long-component');
+    await page.locator('#collapse-folders').click();
+    await expect(file).toBeHidden();
+    await page.keyboard.press('ControlOrMeta+Shift+e');
+    await expect(file).toBeFocused();
+  });
+
+  test('breakpoint changes transfer focus only when its pane disappears', async ({ page, workspace }) => {
+    const resize = width => page.setViewportSize({ width, height: 650 });
+    const files = page.locator('#files-toggle');
+    const panel = page.locator('#panel-open');
+    await page.keyboard.press('ControlOrMeta+Shift+e');
+    await expect(page.locator('[data-file="demo.ts"]')).toBeFocused();
+    await resize(900);
+    await expect(files).toBeFocused();
+    await files.click();
+    await resize(901);
+    await expect(page.locator('[data-file="demo.ts"]')).toBeFocused();
+    await files.click();
+    await page.locator('#panel-close').click();
+    await resize(850);
+    await files.click();
+    await resize(1000);
+    await expect(files).toBeFocused();
+    await resize(850);
+    await panel.click();
+    await expect(page.locator('#panel-tab-activity')).toBeFocused();
+    await resize(1000);
+    await expect(panel).toBeFocused();
+    await panel.click();
+    await page.locator('#panel-tab-threads').focus();
+    await resize(480);
+    await expect(panel).toBeFocused();
+  });
+
+  test('status position opens Monaco Go to Line for the current file', async ({ page, workspace }) => {
+    const writes = [];
+    page.on('request', r => { if (r.method() === 'PUT') writes.push(r.url()); });
+    const position = page.locator('#cursor-position');
+    const input = page.locator('#editor .quick-input-widget input').first();
+    await position.click();
+    await expect(input).toBeFocused();
+    await page.keyboard.type('2');
+    await page.keyboard.press('Enter');
+    await expect(position).toHaveText('Line 2, Column 1');
+    await expect(page.locator('#editor :focus')).toHaveCount(1);
+    await position.press('Space');
+    await expect(input).toBeFocused();
+    await page.keyboard.type('invalid');
+    await page.keyboard.press('Escape');
+    await expect(position).toHaveText('Line 2, Column 1');
+    await expect(page.locator('#editor :focus')).toHaveCount(1);
+    await page.locator('[data-file^="src/"]').click();
+    await expect(page.locator('#breadcrumbs')).toContainText('very-long-component');
+    await page.setViewportSize({ width: 390, height: 650 });
+    await position.press('Enter');
+    await expect(input).toBeFocused();
+    await page.keyboard.type('1:8');
+    await page.keyboard.press('Enter');
+    await expect(position).toHaveText('Line 1, Column 8');
+    expect(writes).toEqual([]);
+    const line = page.locator('#editor .view-line').first();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' // temporary');
+    await expect(line).toContainText('temporary');
+    await position.click();
+    await expect(input).toBeFocused();
+    await page.keyboard.type('1:1');
+    await page.keyboard.press('Enter');
+    await expect(position).toHaveText('Line 1, Column 1');
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(line).toContainText('export const label');
+    await expect(line).not.toContainText('temporary');
+  });
+
+  test('image dimensions and empty workspaces have no Go to Line control', async ({ page, workspace }) => {
+    await writeFile(join(workspace.directory, 'pixel.png'), Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    await page.locator('[data-file="pixel.png"]').click();
+    const position = page.locator('#cursor-position');
+    await expect(page.locator('#media-position')).toHaveText('1 × 1 pixels');
+    await expect(position).toBeHidden();
+    await page.locator('[data-close-tab="pixel.png"]').click();
+    await expect(position).toBeVisible();
+    await expect(page.locator('#media-position')).toBeHidden();
+    await page.locator('[data-close-tab="demo.ts"]').click();
+    await expect(position).toBeHidden();
+  });
+});

@@ -272,3 +272,14 @@
   .app-shell .work-area.files-hidden { grid-template-columns:minmax(320px,1fr) 5px var(--panel-width,326px) }
   .app-shell .work-area.files-hidden:has(.side-panel.collapsed) { grid-template-columns:minmax(320px,1fr) }
 }
+
+#cursor-position {
+  background:transparent; color:inherit; border:0; padding:2px 4px;
+  margin-inline:-4px; border-radius:3px; white-space:nowrap;
+}
+#cursor-position:is(:hover,:focus-visible) { background:var(--accent-soft); color:var(--accent) }
+#media-position:empty { display:none }
+@media (max-width:480px) {
+  .statusbar { gap:8px; padding-inline:8px }
+  #status-help { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+}

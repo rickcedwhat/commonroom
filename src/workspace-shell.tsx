@@ -127,7 +127,8 @@ const editorArea = (
       <span>Comments, questions, and changes stay connected to this project.</span>
     </div>
     <div className="statusbar">
-      <span id="cursor-position">Line 1, Column 1</span>
+      <button id="cursor-position" type="button" title="Go to Line/Column (Ctrl+G)" hidden />
+      <span id="media-position" />
       <span className="status-spacer"></span>
       <span id="language-label">Text</span>
       <span id="status-help">⌘⌥M to comment</span>

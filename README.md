@@ -20,6 +20,8 @@ Open `http://127.0.0.1:4011`. The server binds to loopback. Projects come from t
 
 ## Editing and comments
 
+- Click the line and column in the status bar or press Ctrl+G in the editor. Enter a line number or a location like `12:4`. Press Enter to jump or Escape to cancel.
+
 - **Files** toggles Explorer. Use Cmd/Ctrl+B to hide or restore it and Cmd/Ctrl+Shift+E to focus the active file in the tree. If your browser reserves a shortcut, use the Files button.
 - At 900 px and below, Files and the review panel share the available space. Opening one closes the other. Escape dismisses the active drawer after any open menu or dialog. Widen the window to restore your desktop panes.
 
