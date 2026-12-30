@@ -69,12 +69,16 @@ function Tree({ entries, pending, current, folders, open: openFile, toggle }: Tr
   return <div onKeyDown={navigate}>{entries.map(item => row(item, 0))}</div>;
 }
 
+// Closed details can retain layout rectangles for their hidden children.
+export function inClosedFolder(row: Element) {
+  return !!row.closest('details:not([open]) > .folder-children');
+}
+
 function navigate(event: KeyboardEvent<HTMLDivElement>) {
   const row = event.target as HTMLElement;
   if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || !event.key.startsWith('Arrow')) return;
   const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('summary, [data-file]'))
-    // Closed details can retain layout rectangles for their hidden children.
-    .filter(el => !el.closest('details:not([open]) > .folder-children'));
+    .filter(el => !inClosedFolder(el));
   const index = rows.indexOf(row);
   if (index < 0) return;
   event.preventDefault();

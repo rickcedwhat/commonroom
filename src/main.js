@@ -22,7 +22,7 @@ import CssWorker from '../node_modules/monaco-editor/esm/vs/language/css/css.wor
 import HtmlWorker from '../node_modules/monaco-editor/esm/vs/language/html/html.worker.js?worker';
 import './style.css';
 import './explorer.css';
-import { mountFileTree } from './file-tree';
+import { inClosedFolder, mountFileTree } from './file-tree';
 import { mountProjectLinks } from './project-links';
 
 self.MonacoEnvironment = { getWorker(_, label) {
@@ -199,7 +199,7 @@ function focusExplorer() {
   $('#back-to-files')?.click();
   const tree = $('#file-tree');
   const active = tree.querySelector('.tree-file.active');
-  if (active && !active.getClientRects().length) {
+  if (active && inClosedFolder(active)) {
     setFolders(folderChain(state.file).slice(0, -1), true);
     renderTree();
   }
@@ -211,10 +211,25 @@ function toggleFiles() {
   if (narrow.matches) $('#files-toggle').focus();
   else focusWorkspace();
 }
+// A media query can hide a pane and blur its control before the change event.
+let paneFocus = null;
+document.addEventListener('focusin', ({ target }) => {
+  paneFocus = target.closest('.explorer, #side-panel, .pane-resizer');
+});
+document.addEventListener('focusout', () => {
+  if (paneFocus?.getClientRects().length) paneFocus = null;
+});
 narrow.addEventListener('change', () => {
+  const focused = paneFocus;
   drawer = null;
   syncPanes();
   if (state.panelOpen) renderPanel();
+  if (focused && !focused.getClientRects().length && !$('dialog[open]') &&
+      (document.activeElement === document.body || focused.contains(document.activeElement))) {
+    if (focused.matches('.explorer, #explorer-resizer')) $('#files-toggle').focus();
+    else if (!state.panelOpen) $('#panel-open').focus();
+    else focusWorkspace();
+  }
 });
 window.addEventListener('resize', layoutPanes);
 
@@ -786,7 +801,17 @@ threadPanel.addEventListener('focusout', () => requestAnimationFrame(syncThreadP
 threadPanel.addEventListener('scroll', syncThreadPreview, true);
 editor.onDidScrollChange(syncThreadPreview);
 editor.onDidLayoutChange(syncThreadPreview);
-editor.onDidChangeModel(() => { gutterLine = 0; syncThreadPreview(); });
+const goToLine = editor.getAction('editor.action.gotoLine');
+$('#cursor-position').onclick = () => {
+  if (!goToLine || !editor.getModel()) return;
+  editor.focus();
+  goToLine.run();
+};
+editor.onDidChangeModel(() => {
+  $('#cursor-position').hidden = !editor.getModel() || !goToLine;
+  gutterLine = 0;
+  syncThreadPreview();
+});
 function renderDecorations() {
   const threadLines = new Set(state.threads.filter(t => t.path === state.file && !t.anchor.uncertain && t.status === 'open').map(t => t.anchor.line));
   const markers = [...threadLines].map(line => ({ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, glyphMarginClassName: 'comment-glyph' } }));
@@ -935,19 +960,19 @@ function renderMediaPreview(tab) {
   $('#media-details').textContent = media.mime ? `${media.mime.replace('image/', '').toUpperCase()} · ${(media.size / 1024 / 1024).toFixed(2)} MB` : 'Preview unavailable';
   image.removeAttribute('src');
   image.classList.add('hidden');
-  if (!media.mime) { message.textContent = media.error; message.classList.remove('hidden'); $('#cursor-position').textContent = ''; updateMediaZoom(tab); return; }
+  if (!media.mime) { message.textContent = media.error; message.classList.remove('hidden'); $('#media-position').textContent = ''; updateMediaZoom(tab); return; }
   message.textContent = 'Loading image…'; message.classList.remove('hidden');
   image.alt = `Preview of ${tab.path}`;
   image.onload = () => {
     if (activeTab() !== tab || tab.media !== media) return;
     message.classList.add('hidden'); image.classList.remove('hidden');
     $('#media-details').textContent = `${image.naturalWidth} × ${image.naturalHeight} · ${media.mime.replace('image/', '').toUpperCase()} · ${(media.size / 1024 / 1024).toFixed(2)} MB`;
-    $('#cursor-position').textContent = `${image.naturalWidth} × ${image.naturalHeight} pixels`;
+    $('#media-position').textContent = `${image.naturalWidth} × ${image.naturalHeight} pixels`;
     updateMediaZoom(tab);
   };
   image.onerror = () => {
     if (activeTab() !== tab || tab.media !== media) return;
-    image.classList.add('hidden'); message.textContent = 'This image could not be displayed.'; message.classList.remove('hidden'); $('#cursor-position').textContent = '';
+    image.classList.add('hidden'); message.textContent = 'This image could not be displayed.'; message.classList.remove('hidden'); $('#media-position').textContent = '';
   };
   image.src = `${mediaUrl(tab.path)}&v=${encodeURIComponent(media.modifiedAt)}`;
   updateMediaZoom(tab);
@@ -1009,10 +1034,11 @@ async function openFile(file, line = null, preserveFocus = false) {
     editor.setModel(tab.model || null);
     state.reviewDiff = null; state.reviewDiffKey = ''; state.reviewRequestId++; reviewExpanded.clear(); renderReviewDecorations();
     $('#empty-editor').classList.add('hidden');
+    $('#media-position').textContent = '';
     if (tab.media) {
       $('#editor').classList.add('hidden'); $('#media-preview').classList.remove('hidden');
       $('#language-label').textContent = tab.media.mime ? 'Image' : 'Media'; $('#save-state').textContent = '';
-      $('#cursor-position').textContent = ''; $('#status-help').textContent = 'Preview only';
+      $('#status-help').textContent = 'Preview only';
       renderMediaPreview(tab);
     } else {
       $('#media-preview').classList.add('hidden'); $('#editor').classList.remove('hidden');
@@ -1214,7 +1240,7 @@ async function closeTab(file, expectedProject = state.project) {
   if (wasActive) {
     const next = state.tabs[Math.min(index, state.tabs.length - 1)];
     if (next) await openFile(next.path);
-    else { $('#editor').classList.add('hidden'); $('#media-preview').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; $('#cursor-position').textContent = ''; $('#status-help').textContent = '⌘⌥M to comment'; state.reviewDiff = null; state.reviewDiffKey = ''; renderReviewDecorations(); renderTree(); renderPanel(); updateUrl(); }
+    else { $('#editor').classList.add('hidden'); $('#media-preview').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; $('#media-position').textContent = ''; $('#status-help').textContent = '⌘⌥M to comment'; state.reviewDiff = null; state.reviewDiffKey = ''; renderReviewDecorations(); renderTree(); renderPanel(); updateUrl(); }
   }
   if (expectedProject !== state.project) return;
   persistTabs(); renderTabs();
@@ -1458,7 +1484,7 @@ async function exitWalk() {
     state.reviewDiff = null; state.reviewDiffKey = ''; state.reviewRequestId++;
     $('#editor').classList.add('hidden'); $('#empty-editor').classList.remove('hidden');
     $('#save-state').textContent = ''; $('#language-label').textContent = 'Text';
-    $('#cursor-position').textContent = '';
+    $('#media-position').textContent = '';
     updateUrl();
   }
   if (walk || state.project !== prior.project) return;
@@ -1705,7 +1731,7 @@ async function loadProject() {
       const first = ['README.md', 'src/App.tsx', 'src/App.jsx', 'src/main.tsx', 'src/main.jsx'].find(file => files.includes(file))
         || files.find(file => /\.(tsx?|jsx?|mjs|py|md|css|html|json)$/.test(file));
       if (first) await openFile(first);
-    } else { $('#editor').classList.add('hidden'); $('#media-preview').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; $('#cursor-position').textContent = ''; $('#status-help').textContent = '⌘⌥M to comment'; }
+    } else { $('#editor').classList.add('hidden'); $('#media-preview').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; $('#media-position').textContent = ''; $('#status-help').textContent = '⌘⌥M to comment'; }
   } catch (error) { notice(error.message, 'error'); }
 }
 window.addEventListener('beforeunload', event => {
@@ -1767,7 +1793,7 @@ async function pollWorkspace() {
     if (!state.file && treeChanged) {
       const next = state.tabs[0];
       if (next) await openFile(next.path);
-      else { $('#editor').classList.add('hidden'); $('#media-preview').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; $('#cursor-position').textContent = ''; $('#status-help').textContent = '⌘⌥M to comment'; renderPanel(); }
+      else { $('#editor').classList.add('hidden'); $('#media-preview').classList.add('hidden'); $('#empty-editor').classList.remove('hidden'); $('#save-state').textContent = ''; $('#language-label').textContent = 'Text'; $('#media-position').textContent = ''; $('#status-help').textContent = '⌘⌥M to comment'; renderPanel(); }
     }
     const tab = activeTab(), model = editor.getModel();
     if (tab?.media && isImageFile(tab.path)) {
