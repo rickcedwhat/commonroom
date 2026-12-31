@@ -14,7 +14,7 @@ interface TreeProps {
   current: string;
   pending: Set<string>;
   folders: Map<string, boolean>;
-  open(path: string): void;
+  open(path: string, keep: boolean): void;
   toggle: (path: string, open: boolean) => void;
 }
 
@@ -43,7 +43,7 @@ function Tree({ entries, pending, current, folders, open: openFile, toggle }: Tr
     const label = <span className="tree-file-name">{name}</span>;
     if (item.type === 'file') {
       const changed = pending.has(path);
-      return <button key={path} data-file={path} onClick={() => openFile(path)} className={'tree-file' + (current === path ? ' active' : '')}
+      return <button key={path} data-file={path} onClick={event => openFile(path, event.detail >= 2)} className={'tree-file' + (current === path ? ' active' : '')}
         aria-current={current === path ? 'page' : undefined} title={path + (changed ? ' · Pending review' : '')}>
         <FileIcon name={name}/>{label}
         {changed && <span className="change-dot" role="img" aria-label="Pending review"/>}

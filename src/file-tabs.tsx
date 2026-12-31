@@ -6,11 +6,13 @@ interface Tab {
   path: string;
   pinned: boolean;
   image: boolean;
+  preview: boolean;
   status: 'Conflict' | 'Unsaved' | '';
 }
 
 interface Actions {
   open(path: string): void;
+  keep(path: string): void;
   close(path: string): void;
 }
 
@@ -18,14 +20,16 @@ function FileTabs({ tabs, current, actions }: { tabs: Tab[]; current: string; ac
   const parents = tabParents(tabs);
   function region(pinned: boolean) {
     return <div className={'tab-region ' + (pinned ? 'pinned-tabs' : 'regular-tabs')} role="presentation">
-      {tabs.map(({ path, image, status, pinned: fixed }, index) => {
+      {tabs.map(({ path, image, status, preview, pinned: fixed }, index) => {
         if (fixed !== pinned) return null;
         const selected = path === current;
-        const label = [path, pinned && 'pinned', status].filter(Boolean).join(', ');
+        const label = [path, pinned && 'pinned', preview && 'preview', status].filter(Boolean).join(', ');
         return <div key={path} role="presentation"
           className={'file-tab' + (selected ? ' active' : '') + (status === 'Conflict' ? ' conflict' : '')}>
           <button type="button" role="tab" aria-haspopup="menu" aria-selected={selected}
-            data-tab={path} onClick={() => actions.open(path)} aria-label={label} title={path}>
+            data-tab={path} data-preview={preview || undefined} onClick={() => actions.open(path)}
+            onDoubleClick={() => actions.keep(path)} aria-label={label}
+            title={preview ? path + ' · Preview · Double-click to keep open' : path}>
             {pinned && <svg className="pin" viewBox="0 0 16 16" role="img" aria-label="Pinned">
               <path d="M5 1h6v2l-1 1v4l3 2v1H8.6L8 16l-.6-5H3v-1l3-2V4L5 3z"/>
             </svg>}
