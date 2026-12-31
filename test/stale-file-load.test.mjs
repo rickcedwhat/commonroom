@@ -18,7 +18,7 @@ test('an uncertain thread stays selected when an earlier file load finishes', as
     source.slice(source.indexOf('async function openThread('), source.indexOf('function openComposer(')),
     'openThread',
   ].join('\n'), {
-    state, clearTimeout, closeDrawer() {}, activeTab: () => null, renderTabs() {}, clearNotice() {}, persistTabs() {},
+    state, clearTimeout, keepPath() {}, closeDrawer() {}, activeTab: () => null, renderTabs() {}, clearNotice() {}, persistTabs() {},
     api: () => pending, fileQuery: file => file, isImageFile: () => false, isUnsupportedMedia: () => false,
     showPanel: () => selected.push(state.activeThread), updateUrl() {},
     notice: message => selected.push(message),

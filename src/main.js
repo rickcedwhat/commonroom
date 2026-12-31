@@ -437,8 +437,8 @@ const drawLinks = mountProjectLinks($('#project-links'), confirmAction, message 
 function renderTree() {
   drawFiles({
     open(path, keep) {
-      if (keep) keepPath(path);
-      openFile(path, null, false, state.previews && !keep);
+      const intent = state.previews ? (keep ? 'keep' : 'preview') : 'open';
+      openFile(path, null, false, intent);
     },
     entries: state.tree, current: state.file, folders: folderStates,
     pending: new Set(state.pending.map(event => event.path).filter(Boolean)),
@@ -751,7 +751,7 @@ async function openActivityLocation(path, line, endLine, directory) {
   if (directory) return revealFolder(path);
   const projectId = state.project;
   const nextRequestId = state.openRequestId + 1;
-  await openFile(path, line);
+  await openFile(path, line, false, 'open');
   if (state.project === projectId && state.openRequestId === nextRequestId && state.file === path && activeTab()?.model === editor.getModel()) highlightActivityRange(line, endLine);
 }
 let reviewObservers = [];
@@ -1015,9 +1015,9 @@ function focusFile(tab) {
 }
 // A preview is committed only after its read succeeds. Recheck the outgoing
 // tab here because it may have been edited, pinned or kept during that read.
-function commitPreview(tab) {
+function commitPreview(tab, keep) {
   const old = state.tabs.find(item => item.preview);
-  tab.preview = state.previews;
+  tab.preview = state.previews && !keep;
   if (old && state.previews && canBulkClose(old) && old !== walk?.original && !old.draftFailed) {
     state.tabs.splice(state.tabs.indexOf(old), 1, tab);
     return old;
@@ -1025,8 +1025,11 @@ function commitPreview(tab) {
   if (old) old.preview = false;
   state.tabs.push(tab);
 }
-async function openFile(file, line = null, preserveFocus = false, preview = false) {
+// Tab selection and session restoration preserve preview status. Explicit
+// destinations keep the file, even when navigation only moves the cursor.
+async function openFile(file, line = null, preserveFocus = false, intent = 'select') {
   if (!file) return;
+  if (intent === 'open' || intent === 'keep') keepPath(file);
   if (!preserveFocus) closeDrawer();
   const requestId = ++state.openRequestId;
   const projectId = state.project;
@@ -1041,11 +1044,12 @@ async function openFile(file, line = null, preserveFocus = false, preview = fals
   const previous = activeTab();
   if (previous?.model && editor.getModel() === previous.model) { previous.viewState = editor.saveViewState(); previous.position = editor.getPosition(); previous.hash = state.hash; previous.savedContent = state.savedContent; previous.conflict = state.conflict; }
   let tab = state.tabs.find(item => item.path === file);
-  const staged = preview && !tab;
+  // Both clicks use the same replacement path, even if the first read is pending.
+  const staged = !tab && (intent === 'preview' || intent === 'keep');
   if (!tab) {
     // A second click can keep a file before the first read has completed.
     const pending = state.pendingPreview;
-    tab = !preview && pending?.path === file && pending.previewRequest === requestId - 1
+    tab = intent !== 'preview' && pending?.path === file && pending.previewRequest === requestId - 1
       ? pending : { path: file };
     if (staged) {
       tab.previewRequest = requestId;
@@ -1073,7 +1077,7 @@ async function openFile(file, line = null, preserveFocus = false, preview = fals
       tab.loadPromise = null;
     }
     if (!current()) return;
-    const replaced = staged && commitPreview(tab);
+    const replaced = staged && commitPreview(tab, intent === 'keep');
     state.loading = true;
     state.anchor = null; state.file = file; state.lineTarget = line; state.activeThread = null;
     activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []);
@@ -1106,7 +1110,7 @@ async function openFile(file, line = null, preserveFocus = false, preview = fals
     notice(error.message, 'error');
   }
   finally {
-    if (staged && state.pendingPreview === tab) state.pendingPreview = null;
+    if (staged && state.pendingPreview === tab && tab.previewRequest === requestId) state.pendingPreview = null;
     if (requestId === state.openRequestId) state.loading = false;
   }
 }
@@ -1172,7 +1176,7 @@ async function openThread(thread) {
     state.openRequestId++;
   } else {
     const request = state.openRequestId + 1;
-    await openFile(thread.path, thread.anchor.line);
+    await openFile(thread.path, thread.anchor.line, false, 'open');
     if (request !== state.openRequestId || state.project !== thread.projectId) return;
   }
   state.activeThread = thread.id;
@@ -1480,7 +1484,7 @@ const projectSearch = mountSearch($('#search-panel'), $('#quick-open'), {
   },
   async open({ path, line, column, match }) {
     const project = state.project, request = state.openRequestId + 1;
-    await openFile(path, line);
+    await openFile(path, line, false, 'open');
     if (!line || project !== state.project || state.openRequestId !== request || state.file !== path) return;
     const model = editor.getModel();
     if (!model || model !== activeTab()?.model) return;
@@ -1586,7 +1590,7 @@ async function selectWalkFile(path) {
   Object.assign(session, { path, items, ticket, index: 0, reveal: true, error: '', loading: true });
   renderActivity();
   const directory = items.some(item => item.changeType === 'directory' || item.entryType === 'directory');
-  if (!directory) await openFile(path, null, true);
+  if (!directory) await openFile(path, null, true, 'open');
   if (walk !== session || session.ticket !== ticket) return;
   session.loading = false;
   const tab = activeTab();

@@ -2177,9 +2177,30 @@ test.describe('Explorer preview tabs', () => {
     await expect(tab('file-2.ts')).toHaveAttribute('aria-selected', 'true');
     expect(reads).toBe(1);
     await expect(tab('file-2.ts')).toHaveAccessibleName('file-2.ts');
+    await expect(tab('file-0.ts')).toHaveCount(0);
+    await expect(preview).toHaveCount(0);
     await browse('file-3.ts');
     await expect(tab('file-2.ts')).toBeVisible();
     await expect(tab('file-0.ts')).toHaveCount(0);
+  });
+
+  test('Quick Open keeps active and inactive previews while ordinary tab selection does not', async ({ page, workspace }) => {
+    const { toggle, tab, preview, browse } = controls(page);
+    await toggle.click();
+    for (const path of ['file-0.ts', 'file-1.ts']) {
+      await browse(path);
+      await tab('demo.ts').click();
+      if (path === 'file-0.ts') await tab(path).click();
+      await expect(preview).toHaveAccessibleName(path + ', preview');
+      await page.keyboard.press('ControlOrMeta+p');
+      await page.locator('#quick-open input').fill(path);
+      await page.locator('#quick-open .search-file').filter({ hasText: path }).first().click();
+      await expect(tab(path)).toHaveAttribute('aria-selected', 'true');
+      await expect(preview).toHaveCount(0);
+    }
+    await browse('file-2.ts');
+    await expect(tab('file-0.ts')).toBeVisible();
+    await expect(tab('file-1.ts')).toBeVisible();
   });
 
   test('an edit protects a preview through an in-flight save and conflict', async ({ page, workspace }) => {
