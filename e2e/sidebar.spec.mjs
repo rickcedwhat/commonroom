@@ -2261,6 +2261,48 @@ test.describe('Explorer preview tabs', () => {
     expect(successfulReads).toBe(1);
   });
 
+  test('preview navigation never repeats a failed write of the same edit', async ({ page, workspace }) => {
+    const { toggle, tab, browse } = controls(page);
+    await toggle.click();
+    await browse('file-0.ts');
+    const writes = [];
+    await page.route('**/api/file', route => {
+      writes.push(route.request().postDataJSON().content);
+      return route.fulfill({ status: 500, json: { error: 'Write failed' } });
+    });
+    await page.keyboard.insertText('unsaved');
+    await browse('file-1.ts');
+    await expect(tab('file-0.ts')).toHaveAccessibleName(/Unsaved/);
+    await tab('file-0.ts').click();
+    await expect(page.locator('#editor .view-line').first()).toContainText('unsaved');
+    await page.keyboard.press('End');
+    await page.keyboard.insertText(' update');
+    await browse('file-2.ts');
+    expect(writes).toEqual(['unsaved', 'unsaved update']);
+  });
+
+  test('a superseded restored preview stays replaceable during a slow read', async ({ page, workspace }) => {
+    const { toggle, file, tab, preview, browse } = controls(page);
+    await toggle.click();
+    await browse('file-0.ts');
+    await browse('demo.ts');
+    await page.reload();
+    await expect(page.locator('#editor .view-line').first()).toContainText('ready');
+    let capture;
+    const pending = new Promise(resolve => { capture = resolve; });
+    await page.route('**/api/file?**path=file-0.ts*', route => capture(route), { times: 1 });
+    await file('file-0.ts').click();
+    const read = await pending;
+    await browse('file-1.ts');
+    const finished = page.waitForResponse(read.request().url());
+    await read.continue();
+    await (await finished).finished();
+    await expect(tab('file-0.ts')).toHaveCount(0);
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+    await browse('file-0.ts');
+    await expect(page.locator('[data-tab]')).toHaveCount(2);
+  });
+
   test('edits during a delayed preview reach disk before the editor switches', async ({ page, workspace }) => {
     const { toggle, file, preview, browse } = controls(page);
     await toggle.click();

@@ -1034,6 +1034,11 @@ function focusFile(tab) {
 function commitPreview(tab, keep) {
   const old = state.tabs.find(item => item.preview);
   tab.preview = state.previews && !keep;
+  // The incoming request already superseded this restored tab's read. Its
+  // response cannot attach a model, even if it arrives after replacement.
+  if (old?.readOwner && old.readOwner !== state.openRequestId && !old.model && !old.media) {
+    old.loadPromise = null;
+  }
   if (old && state.previews && canBulkClose(old) && old !== walk?.original && !old.draftFailed) {
     state.tabs.splice(state.tabs.indexOf(old), 1, tab);
     return old;
@@ -1055,13 +1060,14 @@ async function openFile(file, line = null, preserveFocus = false, intent = 'sele
     return;
   }
   clearTimeout(state.saveTimer);
-  if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile();
+  const browsing = intent === 'preview' || intent === 'keep';
+  if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile(browsing);
   if (requestId !== state.openRequestId || projectId !== state.project) return;
   const previous = activeTab();
   if (previous?.model && editor.getModel() === previous.model) { previous.viewState = editor.saveViewState(); previous.position = editor.getPosition(); previous.hash = state.hash; previous.savedContent = state.savedContent; previous.conflict = state.conflict; }
   let tab = state.tabs.find(item => item.path === file);
   // Both clicks use the same replacement path, even if the first read is pending.
-  const staged = !tab && (intent === 'preview' || intent === 'keep');
+  const staged = !tab && browsing;
   if (!tab) {
     // A second click can keep a file before the first read has completed.
     const pending = state.pendingPreview;
@@ -1076,7 +1082,8 @@ async function openFile(file, line = null, preserveFocus = false, intent = 'sele
   const current = () => requestId === state.openRequestId && projectId === state.project &&
     tab.path === file && (staged ? state.pendingPreview === tab : state.tabs.includes(tab));
   let decoded;
-  clearNotice();
+  if (!previous?.model || !failedEdit(previous.model)) clearNotice();
+  if (!tab.model && !tab.media) tab.readOwner = requestId;
   try {
     if (!tab.model && !tab.media && (isImageFile(file) || isUnsupportedMedia(file))) {
       const media = isUnsupportedMedia(file) ? { error: 'This media format cannot be previewed. PNG, JPEG, GIF, WebP, and AVIF images are supported.' }
@@ -1102,8 +1109,9 @@ async function openFile(file, line = null, preserveFocus = false, intent = 'sele
            (state.saving || editor.getValue() !== state.savedContent)) {
       clearTimeout(state.saveTimer);
       const before = state.savedContent;
-      const saved = await saveFile();
+      const saved = await saveFile(true);
       if (!current() || activeTab() !== previous) return;
+      if (!saved && failedEdit(previous.model)) break;
       // A successful write followed by more typing schedules another save.
       // Stop on a failed write instead of retrying it automatically.
       if (!saved && state.savedContent === before) return;
@@ -1148,23 +1156,36 @@ async function openFile(file, line = null, preserveFocus = false, intent = 'sele
     notice(error.message, 'error');
   }
   finally {
+    if (tab.readOwner === requestId) {
+      tab.loadPromise = null;
+      delete tab.readOwner;
+    }
     if (staged && state.pendingPreview === tab && tab.previewRequest === requestId) state.pendingPreview = null;
     if (requestId === state.openRequestId) state.loading = false;
   }
 }
-async function saveFile() {
+// A pending autosave may fail while navigation waits. Associate the failure
+// with the exact model revision, never with a path that could be reopened.
+const failedVersions = new WeakMap();
+function failedEdit(model) {
+  return failedVersions.get(model) === model.getVersionId();
+}
+async function saveFile(skipFailedEdit = false) {
   const requested = activeTab();
   while (state.saving) {
     await new Promise(resolve => setTimeout(resolve, 100));
     if (activeTab() !== requested) return false;
   }
   if (!state.file || !activeTab()?.model || state.loading || state.conflict) return false;
+  if (skipFailedEdit && failedEdit(requested.model)) return false;
+  const version = requested.model.getVersionId();
   const content = editor.getValue(); if (content === state.savedContent) return true;
   const projectId = state.project, file = state.file, tab = activeTab(), removalVersion = tab?.removalVersion || 0;
   tab.writing = state.saving = true; $('#save-state').textContent = 'Saving…';
   try {
     const result = await api('/api/file', { method: 'PUT', body: JSON.stringify({ project: projectId, path: file, content, checkout: tab.checkout, baseHash: state.hash }) });
     if (projectId !== state.project || file !== state.file || activeTab() !== tab || (tab?.removalVersion || 0) !== removalVersion) return false;
+    failedVersions.delete(tab.model);
     state.hash = result.hash; state.savedContent = content; $('#save-state').textContent = tab.model.getValue() === content ? 'Saved' : 'Editing';
     tab.hash = result.hash; tab.savedContent = content; tab.conflict = false;
     tab.writing = false;
@@ -1175,6 +1196,7 @@ async function saveFile() {
     return true;
   } catch (error) {
     if (projectId !== state.project || file !== state.file || activeTab() !== tab || (tab?.removalVersion || 0) !== removalVersion) return false;
+    failedVersions.set(tab.model, version);
     state.conflict = error.status === 409 || error.status === 404;
     if (tab) tab.conflict = state.conflict;
     $('#save-state').textContent = 'Unsaved';
