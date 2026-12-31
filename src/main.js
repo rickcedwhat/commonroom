@@ -1091,9 +1091,24 @@ async function openFile(file, line = null, preserveFocus = false, intent = 'sele
       tab.decoding = null;
       tab.media = media; tab.loadPromise = null;
     }
+    let data;
     if (!tab.model && !tab.media) {
-      const data = await (tab.loadPromise ||= api(`/api/file?${fileQuery(file)}`));
-      if (!current()) return;
+      data = await (tab.loadPromise ||= api(`/api/file?${fileQuery(file)}`));
+    }
+    if (!current()) return;
+    // Reads and image decoding leave the outgoing editor live. Flush edits
+    // before creating a model so superseded previews never leak a Monaco URI.
+    while (staged && previous?.model && !state.conflict &&
+           (state.saving || editor.getValue() !== state.savedContent)) {
+      clearTimeout(state.saveTimer);
+      const before = state.savedContent;
+      const saved = await saveFile();
+      if (!current() || activeTab() !== previous) return;
+      // A successful write followed by more typing schedules another save.
+      // Stop on a failed write instead of retrying it automatically.
+      if (!saved && state.savedContent === before) return;
+    }
+    if (data) {
       if (!tab.model) tab.model = monaco.editor.createModel(data.content, fileLanguage(file), monaco.Uri.parse(`commonroom:///${state.project}/${file}`));
       tab.checkout = data.checkout;
       tab.hash = data.hash; tab.savedContent = data.content; tab.conflict = false;

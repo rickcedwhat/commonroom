@@ -1,7 +1,7 @@
 import { test as base, expect } from '@playwright/test';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, realpath, symlink, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sharingScope } from '../lib/agent-links.mjs';
@@ -2259,6 +2259,46 @@ test.describe('Explorer preview tabs', () => {
     await expect(page.locator('#media-position')).toHaveText('1 × 1 pixels');
     await expect(preview).toHaveAccessibleName('other.png, preview');
     expect(successfulReads).toBe(1);
+  });
+
+  test('edits during a delayed preview reach disk before the editor switches', async ({ page, workspace }) => {
+    const { toggle, file, preview, browse } = controls(page);
+    await toggle.click();
+    await browse('file-0.ts');
+    let capture;
+    const pending = new Promise(resolve => { capture = resolve; });
+    await page.route('**/api/file?**path=file-1.ts*', route => capture(route));
+    await file('file-1.ts').click();
+    const read = await pending;
+    await page.locator('#editor .view-line').first().click();
+    await page.keyboard.insertText('during load');
+    await read.continue();
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+    expect(await readFile(join(workspace.directory, 'file-0.ts'), 'utf8')).toBe('during load');
+  });
+
+  test('a newer selection supersedes a preview waiting for outgoing edits', async ({ page, workspace }) => {
+    const { toggle, file, preview, browse } = controls(page);
+    await toggle.click();
+    await browse('file-0.ts');
+    let captureRead, captureWrite;
+    const pendingRead = new Promise(resolve => { captureRead = resolve; });
+    const pendingWrite = new Promise(resolve => { captureWrite = resolve; });
+    await page.route('**/api/file?**path=file-1.ts*', route => captureRead(route), { times: 1 });
+    await page.route('**/api/file', route => captureWrite(route), { times: 1 });
+    await file('file-1.ts').click();
+    const read = await pendingRead;
+    await page.locator('#editor .view-line').first().click();
+    await page.keyboard.insertText('first');
+    await read.continue();
+    const write = await pendingWrite;
+    await page.keyboard.insertText(' second');
+    await file('file-2.ts').click();
+    await write.continue();
+    await expect(preview).toHaveAccessibleName('file-2.ts, preview');
+    expect(await readFile(join(workspace.directory, 'file-0.ts'), 'utf8')).toBe('first second');
+    await browse('file-1.ts');
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
   });
 
   test('an edit protects a preview through an in-flight save and conflict', async ({ page, workspace }) => {
