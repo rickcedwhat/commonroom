@@ -69,6 +69,7 @@ const updateShell = mountShell($('#app'), {
     state.previews = !state.previews;
     storageSet(previewKey, String(state.previews));
     updateShell({ previews: state.previews });
+    renderTree();
     if (!state.previews) keepTab(state.tabs.find(tab => tab.preview));
   },
   questions() {
@@ -436,6 +437,7 @@ const drawFiles = mountFileTree($('#file-tree'));
 const drawLinks = mountProjectLinks($('#project-links'), confirmAction, message => notice(message, 'error'));
 function renderTree() {
   drawFiles({
+    previews: state.previews,
     open(path, keep) {
       const intent = state.previews ? (keep ? 'keep' : 'preview') : 'open';
       openFile(path, null, false, intent);
@@ -957,6 +959,7 @@ async function refreshReviewDiff() {
 function updateMediaZoom(tab = activeTab()) {
   if (!tab?.media || tab !== activeTab()) return;
   const image = $('#media-image');
+  if (!image) return;
   const viewport = $('#media-viewport');
   const zoom = tab.media.zoom ?? 'fit';
   image.classList.toggle('fit', zoom === 'fit');
@@ -973,28 +976,41 @@ function updateMediaZoom(tab = activeTab()) {
   $('#media-fit').disabled = !tab.media.mime;
 }
 new ResizeObserver(() => updateMediaZoom()).observe($('#media-viewport'));
-function renderMediaPreview(tab) {
-  const image = $('#media-image');
+function imageSource(path, media) {
+  return `${mediaUrl(path)}&v=${encodeURIComponent(media.modifiedAt)}`;
+}
+async function decodePreview(path, media) {
+  const image = new Image();
+  image.src = imageSource(path, media);
+  try { await image.decode(); }
+  catch { throw new Error('This image could not be displayed.'); }
+  return image;
+}
+function renderMediaPreview(tab, decoded) {
+  const image = decoded || new Image();
+  image.id = 'media-image';
+  $('#media-image-host').replaceChildren(image);
   const message = $('#media-message');
   const media = tab.media;
   $('#media-details').textContent = media.mime ? `${media.mime.replace('image/', '').toUpperCase()} · ${(media.size / 1024 / 1024).toFixed(2)} MB` : 'Preview unavailable';
-  image.removeAttribute('src');
   image.classList.add('hidden');
   if (!media.mime) { message.textContent = media.error; message.classList.remove('hidden'); $('#media-position').textContent = ''; updateMediaZoom(tab); return; }
   message.textContent = 'Loading image…'; message.classList.remove('hidden');
   image.alt = `Preview of ${tab.path}`;
-  image.onload = () => {
-    if (activeTab() !== tab || tab.media !== media) return;
+  const show = () => {
+    if (!image.isConnected || activeTab() !== tab || tab.media !== media) return;
     message.classList.add('hidden'); image.classList.remove('hidden');
     $('#media-details').textContent = `${image.naturalWidth} × ${image.naturalHeight} · ${media.mime.replace('image/', '').toUpperCase()} · ${(media.size / 1024 / 1024).toFixed(2)} MB`;
     $('#media-position').textContent = `${image.naturalWidth} × ${image.naturalHeight} pixels`;
     updateMediaZoom(tab);
   };
   image.onerror = () => {
-    if (activeTab() !== tab || tab.media !== media) return;
+    if (!image.isConnected || activeTab() !== tab || tab.media !== media) return;
     image.classList.add('hidden'); message.textContent = 'This image could not be displayed.'; message.classList.remove('hidden'); $('#media-position').textContent = '';
   };
-  image.src = `${mediaUrl(tab.path)}&v=${encodeURIComponent(media.modifiedAt)}`;
+  if (decoded) return show();
+  image.onload = show;
+  image.src = imageSource(tab.path, media);
   updateMediaZoom(tab);
 }
 for (const [id, value] of [['media-fit', 'fit'], ['media-actual', 1]]) {
@@ -1059,6 +1075,7 @@ async function openFile(file, line = null, preserveFocus = false, intent = 'sele
   }
   const current = () => requestId === state.openRequestId && projectId === state.project &&
     tab.path === file && (staged ? state.pendingPreview === tab : state.tabs.includes(tab));
+  let decoded;
   clearNotice();
   try {
     if (!tab.model && !tab.media && (isImageFile(file) || isUnsupportedMedia(file))) {
@@ -1066,6 +1083,12 @@ async function openFile(file, line = null, preserveFocus = false, intent = 'sele
         : await (tab.loadPromise ||= api(`/api/media/info?${fileQuery(file)}`).catch(error => ({ error: error.message })));
       if (!current()) return;
       if (staged && media.error && !isUnsupportedMedia(file)) throw new Error(media.error);
+      if (staged && media.mime) {
+        // The metadata check alone cannot detect truncated or unavailable image bytes.
+        decoded = await (tab.decoding ||= decodePreview(file, media));
+        if (!current()) return;
+      }
+      tab.decoding = null;
       tab.media = media; tab.loadPromise = null;
     }
     if (!tab.model && !tab.media) {
@@ -1091,7 +1114,7 @@ async function openFile(file, line = null, preserveFocus = false, intent = 'sele
       $('#editor').classList.add('hidden'); $('#media-preview').classList.remove('hidden');
       $('#language-label').textContent = tab.media.mime ? 'Image' : 'Media'; $('#save-state').textContent = '';
       $('#status-help').textContent = 'Preview only';
-      renderMediaPreview(tab);
+      renderMediaPreview(tab, decoded);
     } else {
       $('#media-preview').classList.add('hidden'); $('#editor').classList.remove('hidden');
       if (tab.viewState) editor.restoreViewState(tab.viewState);

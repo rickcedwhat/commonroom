@@ -2203,6 +2203,64 @@ test.describe('Explorer preview tabs', () => {
     await expect(tab('file-1.ts')).toBeVisible();
   });
 
+  test('drawer double-click keeps the file and a single click still previews', async ({ page, workspace }) => {
+    const { toggle, file, tab, preview } = controls(page);
+    await page.setViewportSize({ width: 480, height: 650 });
+    const files = page.locator('#files-toggle');
+    await files.click();
+    await toggle.click();
+    await file('file-0.ts').dblclick();
+    await expect(tab('file-0.ts')).toHaveAccessibleName('file-0.ts');
+    await expect(files).toHaveAttribute('aria-expanded', 'false');
+    await files.click();
+    await file('file-1.ts').click();
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+    await expect(tab('file-0.ts')).toBeVisible();
+    await files.click();
+    await file('file-2.ts').click();
+    await page.keyboard.press('Escape');
+    await expect(files).toBeFocused();
+    await page.waitForResponse('**/api/tree?project=fixture');
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+  });
+
+  test('failed and stale image bytes preserve the current preview', async ({ page, workspace }) => {
+    const { toggle, file, preview, browse } = controls(page);
+    const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    await writeFile(join(workspace.directory, 'pixel.png'), pixel);
+    await writeFile(join(workspace.directory, 'other.png'), pixel);
+    await toggle.click();
+    await browse('file-0.ts');
+    let capture;
+    const delayed = new Promise(resolve => { capture = resolve; });
+    let reads = 0;
+    await page.route('**/api/media?**path=pixel.png*', route => {
+      reads++;
+      if (reads === 1) return route.fulfill({ contentType: 'image/png', body: pixel.subarray(0, 16) });
+      if (reads === 2) return capture(route);
+      return route.continue();
+    });
+    await file('pixel.png').click();
+    await expect(page.getByText('This image could not be displayed.')).toBeVisible();
+    await expect(preview).toHaveAccessibleName('file-0.ts, preview');
+    await file('pixel.png').click();
+    const pending = await delayed;
+    await browse('file-1.ts');
+    const response = page.waitForResponse(pending.request().url());
+    await pending.fulfill({ contentType: 'image/png', body: pixel });
+    await (await response).finished();
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+    let successfulReads = 0;
+    await page.route('**/api/media?**path=other.png*', route => {
+      successfulReads++;
+      return route.continue();
+    });
+    await browse('other.png');
+    await expect(page.locator('#media-position')).toHaveText('1 × 1 pixels');
+    await expect(preview).toHaveAccessibleName('other.png, preview');
+    expect(successfulReads).toBe(1);
+  });
+
   test('an edit protects a preview through an in-flight save and conflict', async ({ page, workspace }) => {
     const { toggle, tab, preview, browse } = controls(page);
     await toggle.click();

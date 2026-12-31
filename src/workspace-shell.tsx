@@ -124,7 +124,7 @@ const editorArea = (
       </div>
       <div id="media-viewport" className="media-viewport" tabIndex={0}>
         <div className="media-canvas">
-          <img id="media-image" className="hidden" alt="" />
+          <div id="media-image-host" style={{ display: 'contents' }} />
           <div id="media-message" className="media-message" role="status"></div>
         </div>
       </div>
