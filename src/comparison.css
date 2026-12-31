@@ -29,3 +29,25 @@ dialog.comparison {
   .compare-body { grid-template-columns:100%; grid-template-rows:110px 1fr }
   .compare-body nav { border-bottom:1px solid var(--border) }
 }
+.behavior-source,.behavior form,.evidence-links { display:flex; gap:8px; flex-wrap:wrap; padding:12px }
+.behavior-source input,.behavior input { flex:1; min-width:160px }
+.behavior-source :is(button,input),.behavior section :is(button,input) {
+  font:inherit; background:var(--surface); color:inherit; padding:7px 10px; border-radius:7px;
+  border:1px solid var(--border); overflow-wrap:anywhere;
+}
+.behavior-source button,.behavior section button { cursor:pointer }
+.behavior-source button:hover,.behavior section button:hover { background:var(--accent-soft) }
+.behavior button:disabled { opacity:.55 }
+.behavior h4 { margin:10px; color:var(--muted) }
+.behavior section { padding:12px; overflow:auto }
+.behavior h3 { margin:0 0 6px; overflow-wrap:anywhere }
+.behavior .evidence-links { max-height:22%; overflow:auto; flex:none; padding:10px 0 }
+.behavior .evidence-links button { color:var(--accent); font-size:12px }
+.patch-scroll { flex:1; overflow:auto; min-height:120px }
+.patch-scroll article { padding:10px 0; overflow-wrap:anywhere }
+.patch-scroll pre { white-space:pre-wrap; background:var(--bg); line-height:1.6 }
+.patch-scroll span { display:block; min-height:1.6em }
+.patch-scroll [data-sign="+"] { background:#25af8024 }
+.patch-scroll [data-sign="-"] { background:#eb565624 }
+.behavior form { border-top:1px solid var(--border); padding:10px 0 0 }
+.behavior-example { margin-top:6px; color:var(--muted); overflow-wrap:anywhere }

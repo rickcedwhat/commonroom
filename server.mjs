@@ -4,6 +4,7 @@ import { readContext, changeContext } from './lib/context.mjs';
 import { diagnostics } from './lib/diagnostics.mjs';
 import { searchProject } from './lib/search.mjs';
 import { normalizeReportPath, projectSessions, reconcileSessions, reportFile } from './lib/sessions.mjs';
+import { behaviorReview } from './lib/behavior-review.mjs';
 import { activityComparison, choices, gitComparison } from './lib/comparisons.mjs';
 import { recordText } from './lib/history.mjs';
 import { agentLinks, sharingScope, sharingSnapshot, changeSharing } from './lib/agent-links.mjs';
@@ -567,6 +568,13 @@ async function api(req, res, url) {
   }
   if (route === '/api/comparison' && req.method === 'GET') {
     const project = await projectFor(projectId);
+    if (url.searchParams.get('mode') === 'behavior') {
+      try {
+        return json(res, 200, await behaviorReview(project.directory, Object.fromEntries(url.searchParams)));
+      } catch {
+        fail(422, 'Complete comparison unavailable. Check the commit pair or public PR, size limits and GitHub availability.');
+      }
+    }
     const mode = url.searchParams.get('mode'), id = url.searchParams.get('id') || '';
     if (mode === 'commit' || mode === 'branch') {
       try {

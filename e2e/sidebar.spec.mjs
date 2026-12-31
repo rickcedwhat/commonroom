@@ -2395,3 +2395,37 @@ test.describe('Explorer preview tabs', () => {
     await expect(page.locator('[data-tab]')).toHaveCount(2);
   });
 });
+
+test('behavior decisions persist for one comparison only', async ({ page, workspace }) => {
+  const git = (...args) => execFileSync('git', args, { cwd: workspace.directory });
+  git('init');
+  async function commit(value) {
+    await writeFile(join(workspace.directory, 'demo.ts'), 'const pendingPreview = ' + value + ';\n');
+    await writeFile(join(workspace.directory, 'demo.test.ts'), 'expect(pendingPreview).toBe(' + value + ');\n');
+    git('add', 'demo.ts', 'demo.test.ts');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', 'commit', '-m', String(value));
+  }
+  await commit(1);
+  await commit(2);
+  async function open() {
+    await page.locator('.compare-trigger').click();
+    await page.getByRole('button', { name: 'Behavior review' }).click();
+    await page.getByRole('button', { name: /Review commit/ }).click();
+    await expect(page.getByLabel('Patch inventory')).toContainText('2 entries');
+    await page.getByRole('button', { name: /Test · demo.test/ }).click();
+  }
+  await open();
+  await expect(page.getByLabel('Decision', { exact: true })).toHaveValue('');
+  await page.getByLabel('Decision', { exact: true }).selectOption('Verified');
+  await page.getByLabel('Rationale').fill('Compared both values');
+  await page.getByText('Save decision').click();
+  await expect(page.getByLabel('Patch inventory')).toContainText('Verified');
+  await page.keyboard.press('Escape');
+  await open();
+  await expect(page.getByLabel('Rationale')).toHaveValue('Compared both values');
+  await page.keyboard.press('Escape');
+  await commit(3);
+  await open();
+  await expect(page.getByLabel('Rationale')).toHaveValue('');
+  await expect(page.getByLabel('Patch inventory')).toContainText('Unreviewed');
+});

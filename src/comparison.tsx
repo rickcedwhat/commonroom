@@ -1,3 +1,4 @@
+import { BehaviorReview, type Review } from './behavior-review';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { editor } from 'monaco-editor';
 import './comparison.css';
@@ -90,6 +91,8 @@ export function Comparison({ project, edits, paths, language, open, close }: Pro
     modal.showModal();
     return () => modal.close();
   }, []);
+  const [behavior, toggleBehavior] = useState(false);
+  const [target, setTarget] = useState('');
   const [mode, setMode] = useState(edits ? 'edit' : 'commit');
   const [selected, select] = useState('');
   const [parent, setParent] = useState('');
@@ -102,7 +105,8 @@ export function Comparison({ project, edits, paths, language, open, close }: Pro
   const id = edits || choice?.id;
   const parents = choice?.parents || [];
   const query = id ? String(new URLSearchParams({ project, mode, id, parent: parent || parents[0] || '' })) : '';
-  const response = useRequest<Result>(query);
+  const response = useRequest<Result>(behavior ? '' : query);
+  const review = useRequest<Review>(behavior ? target : '');
   const result = response?.value;
   const file = result?.files[index];
   const noun = mode === 'session' || edits ? 'edit' : 'file';
@@ -111,8 +115,11 @@ export function Comparison({ project, edits, paths, language, open, close }: Pro
     : mode === 'branch' ? 'No local branches.' : 'No commits yet.';
   return <dialog className="comparison" aria-label="Compare changes" ref={dialog} onCancel={close}>
     <header>
-      <strong>{edits ? 'Edit history' : 'Compare'}</strong>
-      {!edits && <>
+      {!edits && <button aria-pressed={behavior} onClick={() => { setTarget(''); toggleBehavior(!behavior); }}>
+        {behavior ? '← File comparison' : 'Behavior review'}
+      </button>}
+      {!behavior && <strong>{edits ? 'Edit history' : 'Compare'}</strong>}
+      {!edits && !behavior && <>
         <select aria-label="Compare by" value={mode} onChange={event => {
           if (event.target.value === 'checkpoint') return close();
           setMode(event.target.value); select(''); setParent(''); setIndex(0);
@@ -132,7 +139,10 @@ export function Comparison({ project, edits, paths, language, open, close }: Pro
       </>}
       <button aria-label="Close comparison" onClick={close}>✕</button>
     </header>
-    {result ? <>
+    {behavior ? <BehaviorReview project={project} response={review} loading={!!target && !review}
+      base={mode === 'commit' ? parent || parents[0] : undefined} head={mode === 'commit' ? id : undefined}
+      request={params => setTarget(String(new URLSearchParams({ project, mode: 'behavior', ...params, request: String(Date.now()) })))} />
+    : result ? <>
       <div className="compare-endpoints">{result.from} → {result.to} · {result.files.length}
         {' ' + noun + (result.files.length === 1 ? '' : 's')} · Read only</div>
       {file ? <div className="compare-body">
