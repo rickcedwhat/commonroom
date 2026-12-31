@@ -283,3 +283,10 @@
   .statusbar { gap:8px; padding-inline:8px }
   #status-help { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 }
+
+.explorer-head-actions button[aria-pressed=true] { color:var(--accent); background:var(--accent-soft) }
+.file-tab [data-preview] .file-tab-name { font-style:italic }
+@container (max-width:195px) {
+  .explorer .explorer-head { padding-inline:6px; gap:2px; font-size:12px }
+  .explorer .explorer-head-actions { gap:0 }
+}

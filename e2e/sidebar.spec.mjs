@@ -1,7 +1,7 @@
 import { test as base, expect } from '@playwright/test';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, realpath, symlink, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sharingScope } from '../lib/agent-links.mjs';
@@ -2093,5 +2093,305 @@ test.describe('Workspace navigation', () => {
     await expect(page.locator('#media-position')).toBeHidden();
     await page.locator('[data-close-tab="demo.ts"]').click();
     await expect(position).toBeHidden();
+  });
+});
+
+test.describe('Explorer preview tabs', () => {
+  test.use({ seedTree: true });
+  function controls(page) {
+    const toggle = page.getByRole('button', { name: 'Preview tabs', exact: true });
+    const file = path => page.locator('[data-file="' + path + '"]');
+    const tab = path => page.locator('[data-tab="' + path + '"]');
+    const preview = page.locator('[data-tab][data-preview]');
+    async function browse(path) {
+      await file(path).click();
+      await expect(tab(path)).toHaveAttribute('aria-selected', 'true');
+    }
+    return { toggle, file, tab, preview, browse };
+  }
+
+  test('opt in to one reusable slot, retain permanent files and turn it off', async ({ page, workspace }) => {
+    const { toggle, tab, preview, browse } = controls(page);
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await browse('file-0.ts');
+    await expect(preview).toHaveCount(0);
+    await toggle.click();
+    for (const path of ['file-1.ts', 'file-2.ts', 'file-3.ts']) {
+      await browse(path);
+      await expect(preview).toHaveAccessibleName(path + ', preview');
+      await expect(page.locator('[data-tab]')).toHaveCount(3);
+    }
+    await browse('file-0.ts');
+    await expect(tab('file-0.ts')).toHaveAccessibleName('file-0.ts');
+    await expect(preview).toHaveAccessibleName('file-3.ts, preview');
+    await page.reload();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(preview).toHaveAccessibleName('file-3.ts, preview');
+    await toggle.click();
+    await expect(preview).toHaveCount(0);
+    await browse('file-4.ts');
+    await expect(page.locator('[data-tab]')).toHaveCount(4);
+  });
+
+  test('double click, keyboard Keep Open and pin promote previews', async ({ page, workspace }) => {
+    const { toggle, file, tab, preview, browse } = controls(page);
+    await toggle.click();
+    await file('file-0.ts').dblclick();
+    await expect(tab('file-0.ts')).toHaveAccessibleName('file-0.ts');
+    await file('file-1.ts').press('Enter');
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+    await preview.press('Shift+F10');
+    await expect(page.getByRole('menuitem', { name: 'Keep Open' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(tab('file-1.ts')).toBeFocused();
+    await browse('file-2.ts');
+    await preview.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Pin', exact: true }).click();
+    await expect(tab('file-2.ts')).toHaveAccessibleName(/pinned/);
+    await browse('file-3.ts');
+    await preview.dblclick();
+    await expect(preview).toHaveCount(0);
+    await browse('file-4.ts');
+    await expect(page.locator('[data-tab]')).toHaveCount(6);
+  });
+
+  test('failed reads preserve the previous tab and a slow double click uses one read', async ({ page, workspace }) => {
+    const { toggle, file, tab, preview, browse } = controls(page);
+    await toggle.click();
+    await browse('file-0.ts');
+    await page.route('**/api/file?**path=file-1.ts*', route =>
+      route.fulfill({ status: 404, json: { error: 'Missing preview file' } }));
+    await file('file-1.ts').click();
+    await expect(page.getByText('Missing preview file')).toBeVisible();
+    await expect(preview).toHaveAccessibleName('file-0.ts, preview');
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    let reads = 0;
+    await page.route('**/api/file?**path=file-2.ts*', async route => {
+      reads++;
+      await gate;
+      await route.continue();
+    });
+    await file('file-2.ts').dblclick();
+    release();
+    await expect(tab('file-2.ts')).toHaveAttribute('aria-selected', 'true');
+    expect(reads).toBe(1);
+    await expect(tab('file-2.ts')).toHaveAccessibleName('file-2.ts');
+    await expect(tab('file-0.ts')).toHaveCount(0);
+    await expect(preview).toHaveCount(0);
+    await browse('file-3.ts');
+    await expect(tab('file-2.ts')).toBeVisible();
+    await expect(tab('file-0.ts')).toHaveCount(0);
+  });
+
+  test('Quick Open keeps active and inactive previews while ordinary tab selection does not', async ({ page, workspace }) => {
+    const { toggle, tab, preview, browse } = controls(page);
+    await toggle.click();
+    for (const path of ['file-0.ts', 'file-1.ts']) {
+      await browse(path);
+      await tab('demo.ts').click();
+      if (path === 'file-0.ts') await tab(path).click();
+      await expect(preview).toHaveAccessibleName(path + ', preview');
+      await page.keyboard.press('ControlOrMeta+p');
+      await page.locator('#quick-open input').fill(path);
+      await page.locator('#quick-open .search-file').filter({ hasText: path }).first().click();
+      await expect(tab(path)).toHaveAttribute('aria-selected', 'true');
+      await expect(preview).toHaveCount(0);
+    }
+    await browse('file-2.ts');
+    await expect(tab('file-0.ts')).toBeVisible();
+    await expect(tab('file-1.ts')).toBeVisible();
+  });
+
+  test('drawer double-click keeps the file and a single click still previews', async ({ page, workspace }) => {
+    const { toggle, file, tab, preview } = controls(page);
+    await page.setViewportSize({ width: 480, height: 650 });
+    const files = page.locator('#files-toggle');
+    await files.click();
+    await toggle.click();
+    await file('file-0.ts').dblclick();
+    await expect(tab('file-0.ts')).toHaveAccessibleName('file-0.ts');
+    await expect(files).toHaveAttribute('aria-expanded', 'false');
+    await files.click();
+    await file('file-1.ts').click();
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+    await expect(tab('file-0.ts')).toBeVisible();
+    await files.click();
+    await file('file-2.ts').click();
+    await page.keyboard.press('Escape');
+    await expect(files).toBeFocused();
+    await page.waitForResponse('**/api/tree?project=fixture');
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+  });
+
+  test('failed and stale image bytes preserve the current preview', async ({ page, workspace }) => {
+    const { toggle, file, preview, browse } = controls(page);
+    const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    await writeFile(join(workspace.directory, 'pixel.png'), pixel);
+    await writeFile(join(workspace.directory, 'other.png'), pixel);
+    await toggle.click();
+    await browse('file-0.ts');
+    let capture;
+    const delayed = new Promise(resolve => { capture = resolve; });
+    let reads = 0;
+    await page.route('**/api/media?**path=pixel.png*', route => {
+      reads++;
+      if (reads === 1) return route.fulfill({ contentType: 'image/png', body: pixel.subarray(0, 16) });
+      if (reads === 2) return capture(route);
+      return route.continue();
+    });
+    await file('pixel.png').click();
+    await expect(page.getByText('This image could not be displayed.')).toBeVisible();
+    await expect(preview).toHaveAccessibleName('file-0.ts, preview');
+    await file('pixel.png').click();
+    const pending = await delayed;
+    await browse('file-1.ts');
+    const response = page.waitForResponse(pending.request().url());
+    await pending.fulfill({ contentType: 'image/png', body: pixel });
+    await (await response).finished();
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+    let successfulReads = 0;
+    await page.route('**/api/media?**path=other.png*', route => {
+      successfulReads++;
+      return route.continue();
+    });
+    await browse('other.png');
+    await expect(page.locator('#media-position')).toHaveText('1 × 1 pixels');
+    await expect(preview).toHaveAccessibleName('other.png, preview');
+    expect(successfulReads).toBe(1);
+  });
+
+  test('preview navigation never repeats a failed write of the same edit', async ({ page, workspace }) => {
+    const { toggle, tab, browse } = controls(page);
+    await toggle.click();
+    await browse('file-0.ts');
+    const writes = [];
+    await page.route('**/api/file', route => {
+      writes.push(route.request().postDataJSON().content);
+      return route.fulfill({ status: 500, json: { error: 'Write failed' } });
+    });
+    await page.keyboard.insertText('unsaved');
+    await browse('file-1.ts');
+    await expect(tab('file-0.ts')).toHaveAccessibleName(/Unsaved/);
+    await tab('file-0.ts').click();
+    await expect(page.locator('#editor .view-line').first()).toContainText('unsaved');
+    await page.keyboard.press('End');
+    await page.keyboard.insertText(' update');
+    await browse('file-2.ts');
+    expect(writes).toEqual(['unsaved', 'unsaved update']);
+  });
+
+  test('a superseded restored preview stays replaceable during a slow read', async ({ page, workspace }) => {
+    const { toggle, file, tab, preview, browse } = controls(page);
+    await toggle.click();
+    await browse('file-0.ts');
+    await browse('demo.ts');
+    await page.reload();
+    await expect(page.locator('#editor .view-line').first()).toContainText('ready');
+    let capture;
+    const pending = new Promise(resolve => { capture = resolve; });
+    await page.route('**/api/file?**path=file-0.ts*', route => capture(route), { times: 1 });
+    await file('file-0.ts').click();
+    const read = await pending;
+    await browse('file-1.ts');
+    const finished = page.waitForResponse(read.request().url());
+    await read.continue();
+    await (await finished).finished();
+    await expect(tab('file-0.ts')).toHaveCount(0);
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+    await browse('file-0.ts');
+    await expect(page.locator('[data-tab]')).toHaveCount(2);
+  });
+
+  test('edits during a delayed preview reach disk before the editor switches', async ({ page, workspace }) => {
+    const { toggle, file, preview, browse } = controls(page);
+    await toggle.click();
+    await browse('file-0.ts');
+    let capture;
+    const pending = new Promise(resolve => { capture = resolve; });
+    await page.route('**/api/file?**path=file-1.ts*', route => capture(route));
+    await file('file-1.ts').click();
+    const read = await pending;
+    await page.locator('#editor .view-line').first().click();
+    await page.keyboard.insertText('during load');
+    await read.continue();
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+    expect(await readFile(join(workspace.directory, 'file-0.ts'), 'utf8')).toBe('during load');
+  });
+
+  test('a newer selection supersedes a preview waiting for outgoing edits', async ({ page, workspace }) => {
+    const { toggle, file, preview, browse } = controls(page);
+    await toggle.click();
+    await browse('file-0.ts');
+    let captureRead, captureWrite;
+    const pendingRead = new Promise(resolve => { captureRead = resolve; });
+    const pendingWrite = new Promise(resolve => { captureWrite = resolve; });
+    await page.route('**/api/file?**path=file-1.ts*', route => captureRead(route), { times: 1 });
+    await page.route('**/api/file', route => captureWrite(route), { times: 1 });
+    await file('file-1.ts').click();
+    const read = await pendingRead;
+    await page.locator('#editor .view-line').first().click();
+    await page.keyboard.insertText('first');
+    await read.continue();
+    const write = await pendingWrite;
+    await page.keyboard.insertText(' second');
+    await file('file-2.ts').click();
+    await write.continue();
+    await expect(preview).toHaveAccessibleName('file-2.ts, preview');
+    expect(await readFile(join(workspace.directory, 'file-0.ts'), 'utf8')).toBe('first second');
+    await browse('file-1.ts');
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+  });
+
+  test('an edit protects a preview through an in-flight save and conflict', async ({ page, workspace }) => {
+    const { toggle, tab, preview, browse } = controls(page);
+    await toggle.click();
+    await browse('file-0.ts');
+    let capture;
+    const saving = new Promise(resolve => { capture = resolve; });
+    await page.route('**/api/file', route => {
+      if (route.request().method() === 'PUT') capture(route);
+      else return route.continue();
+    });
+    await page.keyboard.type('retain me');
+    await expect(preview).toHaveCount(0);
+    const route = await saving;
+    await page.locator('[data-file="file-1.ts"]').click();
+    await expect(tab('file-0.ts')).toHaveAccessibleName(/Unsaved/);
+    await route.fulfill({ status: 409, json: { error: 'conflict' } });
+    await expect(preview).toHaveAccessibleName('file-1.ts, preview');
+    await browse('file-2.ts');
+    await expect(tab('file-0.ts')).toHaveAccessibleName(/Conflict/);
+    await tab('file-0.ts').click();
+    await expect(page.locator('#editor .view-line').first()).toContainText('retain me');
+  });
+
+  test('late text and media results cannot replace a newer preview with the same basename', async ({ page, workspace }) => {
+    const { toggle, file, tab, preview, browse } = controls(page);
+    await writeFile(join(workspace.directory, 'src/demo.ts'), 'const nested = 1;');
+    await writeFile(join(workspace.directory, 'slow.png'), '');
+    await expect(file('slow.png')).toBeAttached();
+    await toggle.click();
+    await browse('file-0.ts');
+    let textReady, mediaReady;
+    const text = new Promise(resolve => { textReady = resolve; });
+    const media = new Promise(resolve => { mediaReady = resolve; });
+    await page.route('**/api/file?**path=file-1.ts*', route => textReady(route));
+    await page.route('**/api/media/info?**path=slow.png*', route => mediaReady(route));
+    await file('file-1.ts').click();
+    const first = await text;
+    await file('slow.png').click();
+    const second = await media;
+    await expect(preview).toHaveAccessibleName('file-0.ts, preview');
+    await browse('src/demo.ts');
+    await expect(tab('demo.ts').locator('.tab-parent')).toBeVisible();
+    await expect(preview.locator('.tab-parent')).toContainText('src');
+    const finished = [first, second].map(route => page.waitForResponse(route.request().url()));
+    await first.continue();
+    await second.fulfill({ json: { mime: 'image/png', size: 42 } });
+    await Promise.all(finished);
+    await expect(page.locator('#editor .view-line').first()).toContainText('nested');
+    await expect(preview).toHaveAccessibleName('src/demo.ts, preview');
+    await expect(page.locator('[data-tab]')).toHaveCount(2);
   });
 });

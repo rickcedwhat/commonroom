@@ -10,7 +10,7 @@ import { mountShell } from './workspace-shell';
 import { folderChain } from './explorer.js';
 import { mountFileTabs } from './file-tabs';
 import { mountMenus } from './workspace-menus';
-import { installTabNavigation, revealActiveTab } from './tabs.js';
+import { canBulkClose, installTabNavigation, revealActiveTab } from './tabs.js';
 import { draftStore } from './drafts.js';
 import { recoveryDialog } from './recovery';
 import { isAgentReply, pendingRequest, panelDrafts } from './threads.js';
@@ -36,7 +36,9 @@ self.MonacoEnvironment = { getWorker(_, label) {
 const qs = new URLSearchParams(location.search);
 const storageGet = key => { try { return localStorage.getItem(key); } catch (error) { console.warn('Commonroom storage read failed', error); return null; } };
 const storageSet = (key, value) => { try { localStorage.setItem(key, value); } catch (error) { console.warn('Commonroom storage write failed', error); } };
+const previewKey = 'commonroom-preview-tabs';
 const state = {
+  pendingPreview: null, previews: storageGet(previewKey) === 'true',
   project: qs.get('project') || storageGet('commonroom-project'),
   file: qs.get('file') || '', lineTarget: qs.get('thread') ? null : Number(qs.get('line')) || null, branch: '', projects: [], tree: [], threads: [], events: [], summaries: [], sessions: [], contextNotes: [], historyRevision: null,
   panel: 'activity', panelOpen: true, threadFilter: 'open', threadsScope: 'all', activeThread: qs.get('thread') || null,
@@ -63,6 +65,13 @@ const updateShell = mountShell($('#app'), {
   openPanel: () => showPanel(state.panel), closePanel: hidePanel,
   recover: () => recovery.list(recoverable),
   toggleFiles,
+  togglePreviews() {
+    state.previews = !state.previews;
+    storageSet(previewKey, String(state.previews));
+    updateShell({ previews: state.previews });
+    renderTree();
+    if (!state.previews) keepTab(state.tabs.find(tab => tab.preview));
+  },
   questions() {
     state.activeThread = null;
     state.anchor = null;
@@ -73,6 +82,7 @@ const updateShell = mountShell($('#app'), {
   },
 });
 
+updateShell({ previews: state.previews });
 const sidebar = mountSidebar($('#panel-content'));
 const renderPanelTabs = mountPanelTabs($('.panel-tabs'), panel => {
   state.activeThread = null;
@@ -244,7 +254,7 @@ function updateUrl() {
 const tabStorageKey = () => `commonroom-tabs:${state.project}`;
 function activeTab() { return state.tabs.find(tab => tab.path === state.file); }
 function persistTabs() {
-  storageSet(tabStorageKey(), JSON.stringify({ paths: state.tabs.map(tab => tab.path), pinned: state.tabs.filter(tab => tab.pinned).map(tab => tab.path), active: state.file, positions: Object.fromEntries(state.tabs.filter(tab => tab.position).map(tab => [tab.path, tab.position])) }));
+  storageSet(tabStorageKey(), JSON.stringify({ preview: state.tabs.find(tab => tab.preview)?.path, paths: state.tabs.map(tab => tab.path), pinned: state.tabs.filter(tab => tab.pinned).map(tab => tab.path), active: state.file, positions: Object.fromEntries(state.tabs.filter(tab => tab.position).map(tab => [tab.path, tab.position])) }));
 }
 const owner = crypto.randomUUID();
 const lockName = 'commonroom-draft:' + owner + ':';
@@ -331,6 +341,7 @@ const recovery = recoveryDialog($('#recovery-root'), {
   async applied(item, content, hash) {
     if (state.project !== item.project) return;
     const tab = checkTarget(item);
+    keepTab(tab);
     clearNotice();
     if (tab?.model) {
       const active = tab === activeTab();
@@ -359,11 +370,20 @@ async function compareActiveTab() {
   finally { updateShell({ comparing: false }); }
 }
 
-const drawTabs = mountFileTabs($('#file-tabs'), { open: openFile, close: closeTab });
+function keepTab(tab) {
+  if (!tab?.preview) return;
+  tab.preview = false;
+  persistTabs();
+  renderTabs();
+}
+function keepPath(path) {
+  keepTab(state.tabs.find(item => item.path === path));
+}
+const drawTabs = mountFileTabs($('#file-tabs'), { open: openFile, close: closeTab, keep: keepPath });
 function renderTabs() {
   updateShell({ file: state.file, conflict: !!activeTab()?.conflict });
   drawTabs(state.tabs.map(tab => ({
-    path: tab.path, pinned: !!tab.pinned, image: isImageFile(tab.path),
+    path: tab.path, pinned: !!tab.pinned, preview: !!tab.preview, image: isImageFile(tab.path),
     status: tab.conflict ? 'Conflict' : tab.model && tab.model.getValue() !== tab.savedContent ? 'Unsaved' : '',
   })), state.file);
   menus.refresh();
@@ -417,8 +437,10 @@ const drawFiles = mountFileTree($('#file-tree'));
 const drawLinks = mountProjectLinks($('#project-links'), confirmAction, message => notice(message, 'error'));
 function renderTree() {
   drawFiles({
-    open(path) {
-      openFile(path);
+    previews: state.previews,
+    open(path, keep) {
+      const intent = state.previews ? (keep ? 'keep' : 'preview') : 'open';
+      openFile(path, null, false, intent);
     },
     entries: state.tree, current: state.file, folders: folderStates,
     pending: new Set(state.pending.map(event => event.path).filter(Boolean)),
@@ -731,7 +753,7 @@ async function openActivityLocation(path, line, endLine, directory) {
   if (directory) return revealFolder(path);
   const projectId = state.project;
   const nextRequestId = state.openRequestId + 1;
-  await openFile(path, line);
+  await openFile(path, line, false, 'open');
   if (state.project === projectId && state.openRequestId === nextRequestId && state.file === path && activeTab()?.model === editor.getModel()) highlightActivityRange(line, endLine);
 }
 let reviewObservers = [];
@@ -937,6 +959,7 @@ async function refreshReviewDiff() {
 function updateMediaZoom(tab = activeTab()) {
   if (!tab?.media || tab !== activeTab()) return;
   const image = $('#media-image');
+  if (!image) return;
   const viewport = $('#media-viewport');
   const zoom = tab.media.zoom ?? 'fit';
   image.classList.toggle('fit', zoom === 'fit');
@@ -953,28 +976,41 @@ function updateMediaZoom(tab = activeTab()) {
   $('#media-fit').disabled = !tab.media.mime;
 }
 new ResizeObserver(() => updateMediaZoom()).observe($('#media-viewport'));
-function renderMediaPreview(tab) {
-  const image = $('#media-image');
+function imageSource(path, media) {
+  return `${mediaUrl(path)}&v=${encodeURIComponent(media.modifiedAt)}`;
+}
+async function decodePreview(path, media) {
+  const image = new Image();
+  image.src = imageSource(path, media);
+  try { await image.decode(); }
+  catch { throw new Error('This image could not be displayed.'); }
+  return image;
+}
+function renderMediaPreview(tab, decoded) {
+  const image = decoded || new Image();
+  image.id = 'media-image';
+  $('#media-image-host').replaceChildren(image);
   const message = $('#media-message');
   const media = tab.media;
   $('#media-details').textContent = media.mime ? `${media.mime.replace('image/', '').toUpperCase()} · ${(media.size / 1024 / 1024).toFixed(2)} MB` : 'Preview unavailable';
-  image.removeAttribute('src');
   image.classList.add('hidden');
   if (!media.mime) { message.textContent = media.error; message.classList.remove('hidden'); $('#media-position').textContent = ''; updateMediaZoom(tab); return; }
   message.textContent = 'Loading image…'; message.classList.remove('hidden');
   image.alt = `Preview of ${tab.path}`;
-  image.onload = () => {
-    if (activeTab() !== tab || tab.media !== media) return;
+  const show = () => {
+    if (!image.isConnected || activeTab() !== tab || tab.media !== media) return;
     message.classList.add('hidden'); image.classList.remove('hidden');
     $('#media-details').textContent = `${image.naturalWidth} × ${image.naturalHeight} · ${media.mime.replace('image/', '').toUpperCase()} · ${(media.size / 1024 / 1024).toFixed(2)} MB`;
     $('#media-position').textContent = `${image.naturalWidth} × ${image.naturalHeight} pixels`;
     updateMediaZoom(tab);
   };
   image.onerror = () => {
-    if (activeTab() !== tab || tab.media !== media) return;
+    if (!image.isConnected || activeTab() !== tab || tab.media !== media) return;
     image.classList.add('hidden'); message.textContent = 'This image could not be displayed.'; message.classList.remove('hidden'); $('#media-position').textContent = '';
   };
-  image.src = `${mediaUrl(tab.path)}&v=${encodeURIComponent(media.modifiedAt)}`;
+  if (decoded) return show();
+  image.onload = show;
+  image.src = imageSource(tab.path, media);
   updateMediaZoom(tab);
 }
 for (const [id, value] of [['media-fit', 'fit'], ['media-actual', 1]]) {
@@ -993,8 +1029,28 @@ function focusFile(tab) {
   revealActiveTab($('#file-tabs'), { preferFocus: false });
   if (tab.model) editor.focus(); else $('#media-viewport').focus();
 }
-async function openFile(file, line = null, preserveFocus = false) {
+// A preview is committed only after its read succeeds. Recheck the outgoing
+// tab here because it may have been edited, pinned or kept during that read.
+function commitPreview(tab, keep) {
+  const old = state.tabs.find(item => item.preview);
+  tab.preview = state.previews && !keep;
+  // The incoming request already superseded this restored tab's read. Its
+  // response cannot attach a model, even if it arrives after replacement.
+  if (old?.readOwner && old.readOwner !== state.openRequestId && !old.model && !old.media) {
+    old.loadPromise = null;
+  }
+  if (old && state.previews && canBulkClose(old) && old !== walk?.original && !old.draftFailed) {
+    state.tabs.splice(state.tabs.indexOf(old), 1, tab);
+    return old;
+  }
+  if (old) old.preview = false;
+  state.tabs.push(tab);
+}
+// Tab selection and session restoration preserve preview status. Explicit
+// destinations keep the file, even when navigation only moves the cursor.
+async function openFile(file, line = null, preserveFocus = false, intent = 'select') {
   if (!file) return;
+  if (intent === 'open' || intent === 'keep') keepPath(file);
   if (!preserveFocus) closeDrawer();
   const requestId = ++state.openRequestId;
   const projectId = state.project;
@@ -1004,34 +1060,76 @@ async function openFile(file, line = null, preserveFocus = false) {
     return;
   }
   clearTimeout(state.saveTimer);
-  if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile();
+  const browsing = intent === 'preview' || intent === 'keep';
+  if (state.file && (state.saving || editor.getValue() !== state.savedContent)) await saveFile(browsing);
   if (requestId !== state.openRequestId || projectId !== state.project) return;
   const previous = activeTab();
   if (previous?.model && editor.getModel() === previous.model) { previous.viewState = editor.saveViewState(); previous.position = editor.getPosition(); previous.hash = state.hash; previous.savedContent = state.savedContent; previous.conflict = state.conflict; }
   let tab = state.tabs.find(item => item.path === file);
-  if (!tab) { tab = { path: file }; state.tabs.push(tab); renderTabs(); }
-  clearNotice();
+  // Both clicks use the same replacement path, even if the first read is pending.
+  const staged = !tab && browsing;
+  if (!tab) {
+    // A second click can keep a file before the first read has completed.
+    const pending = state.pendingPreview;
+    tab = intent !== 'preview' && pending?.path === file && pending.previewRequest === requestId - 1
+      ? pending : { path: file };
+    if (staged) {
+      tab.previewRequest = requestId;
+      state.pendingPreview = tab;
+    }
+    else { state.tabs.push(tab); renderTabs(); }
+  }
+  const current = () => requestId === state.openRequestId && projectId === state.project &&
+    tab.path === file && (staged ? state.pendingPreview === tab : state.tabs.includes(tab));
+  let decoded;
+  if (!previous?.model || !failedEdit(previous.model)) clearNotice();
+  if (!tab.model && !tab.media) tab.readOwner = requestId;
   try {
     if (!tab.model && !tab.media && (isImageFile(file) || isUnsupportedMedia(file))) {
       const media = isUnsupportedMedia(file) ? { error: 'This media format cannot be previewed. PNG, JPEG, GIF, WebP, and AVIF images are supported.' }
         : await (tab.loadPromise ||= api(`/api/media/info?${fileQuery(file)}`).catch(error => ({ error: error.message })));
-      if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
+      if (!current()) return;
+      if (staged && media.error && !isUnsupportedMedia(file)) throw new Error(media.error);
+      if (staged && media.mime) {
+        // The metadata check alone cannot detect truncated or unavailable image bytes.
+        decoded = await (tab.decoding ||= decodePreview(file, media));
+        if (!current()) return;
+      }
+      tab.decoding = null;
       tab.media = media; tab.loadPromise = null;
     }
+    let data;
     if (!tab.model && !tab.media) {
-      const data = await (tab.loadPromise ||= api(`/api/file?${fileQuery(file)}`));
-      if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
+      data = await (tab.loadPromise ||= api(`/api/file?${fileQuery(file)}`));
+    }
+    if (!current()) return;
+    // Reads and image decoding leave the outgoing editor live. Flush edits
+    // before creating a model so superseded previews never leak a Monaco URI.
+    while (staged && previous?.model && !state.conflict &&
+           (state.saving || editor.getValue() !== state.savedContent)) {
+      clearTimeout(state.saveTimer);
+      const before = state.savedContent;
+      const saved = await saveFile(true);
+      if (!current() || activeTab() !== previous) return;
+      if (!saved && failedEdit(previous.model)) break;
+      // A successful write followed by more typing schedules another save.
+      // Stop on a failed write instead of retrying it automatically.
+      if (!saved && state.savedContent === before) return;
+    }
+    if (data) {
       if (!tab.model) tab.model = monaco.editor.createModel(data.content, fileLanguage(file), monaco.Uri.parse(`commonroom:///${state.project}/${file}`));
       tab.checkout = data.checkout;
       tab.hash = data.hash; tab.savedContent = data.content; tab.conflict = false;
       tab.loadPromise = null;
     }
-    if (requestId !== state.openRequestId || projectId !== state.project || !state.tabs.includes(tab) || tab.path !== file) return;
+    if (!current()) return;
+    const replaced = staged && commitPreview(tab, intent === 'keep');
     state.loading = true;
     state.anchor = null; state.file = file; state.lineTarget = line; state.activeThread = null;
     activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []);
     state.hash = tab.hash || ''; state.savedContent = tab.savedContent || ''; state.conflict = !!tab.conflict; hoverLine = 0;
     editor.setModel(tab.model || null);
+    replaced?.model?.dispose();
     state.reviewDiff = null; state.reviewDiffKey = ''; state.reviewRequestId++; reviewExpanded.clear(); renderReviewDecorations();
     $('#empty-editor').classList.add('hidden');
     $('#media-position').textContent = '';
@@ -1039,7 +1137,7 @@ async function openFile(file, line = null, preserveFocus = false) {
       $('#editor').classList.add('hidden'); $('#media-preview').classList.remove('hidden');
       $('#language-label').textContent = tab.media.mime ? 'Image' : 'Media'; $('#save-state').textContent = '';
       $('#status-help').textContent = 'Preview only';
-      renderMediaPreview(tab);
+      renderMediaPreview(tab, decoded);
     } else {
       $('#media-preview').classList.add('hidden'); $('#editor').classList.remove('hidden');
       if (tab.viewState) editor.restoreViewState(tab.viewState);
@@ -1053,25 +1151,41 @@ async function openFile(file, line = null, preserveFocus = false) {
     persistTabs(); updateUrl(); renderTabs(); renderTree(); renderPanel(); renderDecorations(); refreshReviewDiff();
     if (!preserveFocus) focusFile(tab);
   } catch (error) {
-    if (requestId !== state.openRequestId || projectId !== state.project || tab.path !== file) return;
+    if (!current()) return;
     if (state.tabs.includes(tab) && !tab.model) { state.tabs.splice(state.tabs.indexOf(tab), 1); renderTabs(); persistTabs(); }
     notice(error.message, 'error');
   }
-  finally { if (requestId === state.openRequestId) state.loading = false; }
+  finally {
+    if (tab.readOwner === requestId) {
+      tab.loadPromise = null;
+      delete tab.readOwner;
+    }
+    if (staged && state.pendingPreview === tab && tab.previewRequest === requestId) state.pendingPreview = null;
+    if (requestId === state.openRequestId) state.loading = false;
+  }
 }
-async function saveFile() {
+// A pending autosave may fail while navigation waits. Associate the failure
+// with the exact model revision, never with a path that could be reopened.
+const failedVersions = new WeakMap();
+function failedEdit(model) {
+  return failedVersions.get(model) === model.getVersionId();
+}
+async function saveFile(skipFailedEdit = false) {
   const requested = activeTab();
   while (state.saving) {
     await new Promise(resolve => setTimeout(resolve, 100));
     if (activeTab() !== requested) return false;
   }
   if (!state.file || !activeTab()?.model || state.loading || state.conflict) return false;
+  if (skipFailedEdit && failedEdit(requested.model)) return false;
+  const version = requested.model.getVersionId();
   const content = editor.getValue(); if (content === state.savedContent) return true;
   const projectId = state.project, file = state.file, tab = activeTab(), removalVersion = tab?.removalVersion || 0;
   tab.writing = state.saving = true; $('#save-state').textContent = 'Saving…';
   try {
     const result = await api('/api/file', { method: 'PUT', body: JSON.stringify({ project: projectId, path: file, content, checkout: tab.checkout, baseHash: state.hash }) });
     if (projectId !== state.project || file !== state.file || activeTab() !== tab || (tab?.removalVersion || 0) !== removalVersion) return false;
+    failedVersions.delete(tab.model);
     state.hash = result.hash; state.savedContent = content; $('#save-state').textContent = tab.model.getValue() === content ? 'Saved' : 'Editing';
     tab.hash = result.hash; tab.savedContent = content; tab.conflict = false;
     tab.writing = false;
@@ -1082,6 +1196,7 @@ async function saveFile() {
     return true;
   } catch (error) {
     if (projectId !== state.project || file !== state.file || activeTab() !== tab || (tab?.removalVersion || 0) !== removalVersion) return false;
+    failedVersions.set(tab.model, version);
     state.conflict = error.status === 409 || error.status === 404;
     if (tab) tab.conflict = state.conflict;
     $('#save-state').textContent = 'Unsaved';
@@ -1102,7 +1217,16 @@ function scheduleSave() {
   const tab = activeTab();
   state.saveTimer = setTimeout(() => { if (tab === activeTab()) void saveFile(); }, 650);
 }
-editor.onDidChangeModelContent(() => { if (!state.loading && state.file) { captureDraft(activeTab()); activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []); renderReviewDecorations(); scheduleSave(); if (walk) renderActivity(); } });
+editor.onDidChangeModelContent(() => {
+  if (state.loading || !state.file) return;
+  const tab = activeTab();
+  keepTab(tab);
+  captureDraft(tab);
+  activityNavDecorations = editor.deltaDecorations(activityNavDecorations, []);
+  renderReviewDecorations();
+  scheduleSave();
+  if (walk) renderActivity();
+});
 editor.onDidChangeCursorPosition(e => { $('#cursor-position').textContent = `Line ${e.position.lineNumber}, Column ${e.position.column}`; const tab = activeTab(); if (tab) tab.position = e.position; });
 async function openThread(thread) {
   if (thread.projectId !== state.project) return;
@@ -1112,7 +1236,7 @@ async function openThread(thread) {
     state.openRequestId++;
   } else {
     const request = state.openRequestId + 1;
-    await openFile(thread.path, thread.anchor.line);
+    await openFile(thread.path, thread.anchor.line, false, 'open');
     if (request !== state.openRequestId || state.project !== thread.projectId) return;
   }
   state.activeThread = thread.id;
@@ -1265,6 +1389,7 @@ async function switchProject(project) {
   const current = activeTab(); if (current) { current.position = editor.getPosition(); persistTabs(); }
   editor.setModel(null); $('#media-preview').classList.add('hidden'); for (const tab of state.tabs) tab.model?.dispose();
   walk = null; reviewMode.reset();
+  state.pendingPreview = null;
   state.anchor = null; state.threads = []; state.tabs = []; state.project = project;
   collapsedActivity.clear(); state.undoId = null; folderStates = readFolderStates(); state.file = ''; state.hash = ''; state.savedContent = ''; state.conflict = false;
   state.queueUnconfirmed = false;
@@ -1325,6 +1450,7 @@ async function explorerMutation(action, path, newPath = '') {
   try {
     const result = await api('/api/fs', { method: 'POST', body: JSON.stringify({ project: projectId, action, path, newPath, revision }) });
     if (projectId !== state.project) return;
+    if (protectEditor && state.pendingPreview && pathWithin(state.pendingPreview.path, path)) state.pendingPreview = null;
     if (action === 'rename') {
       const moved = value => pathWithin(value, path) ? `${newPath}${value.slice(path.length)}` : value;
       const nextActive = state.file && pathWithin(state.file, path) ? moved(state.file) : '';
@@ -1418,7 +1544,7 @@ const projectSearch = mountSearch($('#search-panel'), $('#quick-open'), {
   },
   async open({ path, line, column, match }) {
     const project = state.project, request = state.openRequestId + 1;
-    await openFile(path, line);
+    await openFile(path, line, false, 'open');
     if (!line || project !== state.project || state.openRequestId !== request || state.file !== path) return;
     const model = editor.getModel();
     if (!model || model !== activeTab()?.model) return;
@@ -1524,7 +1650,7 @@ async function selectWalkFile(path) {
   Object.assign(session, { path, items, ticket, index: 0, reveal: true, error: '', loading: true });
   renderActivity();
   const directory = items.some(item => item.changeType === 'directory' || item.entryType === 'directory');
-  if (!directory) await openFile(path, null, true);
+  if (!directory) await openFile(path, null, true, 'open');
   if (walk !== session || session.ticket !== ticket) return;
   session.loading = false;
   const tab = activeTab();
@@ -1719,6 +1845,8 @@ async function loadProject() {
     const storedRaw = storageGet(tabStorageKey());
     try { stored = JSON.parse(storedRaw || '{}'); } catch {}
     state.tabs = (Array.isArray(stored.paths) ? stored.paths : []).filter(file => available.has(file)).map(file => ({ path: file, pinned: Array.isArray(stored.pinned) && stored.pinned.includes(file), position: stored.positions?.[file] || null }));
+    const preview = state.tabs.find(tab => tab.path === stored?.preview);
+    if (state.previews && preview && !preview.pinned) preview.preview = true;
     if (state.file && !available.has(state.file)) state.file = '';
     if (!state.file) state.file = available.has(stored.active) ? stored.active : state.tabs[0]?.path || '';
     renderTabs();
@@ -1767,6 +1895,7 @@ async function pollWorkspace() {
     if (treeChanged) {
       const available = new Set();
       visit(state.tree, available);
+      if (state.pendingPreview && !available.has(state.pendingPreview.path)) state.pendingPreview = null;
       const removed = state.tabs.filter(tab => previousPaths.has(tab.path) && !available.has(tab.path));
       for (const tab of removed) {
         tab.removalVersion = (tab.removalVersion || 0) + 1;

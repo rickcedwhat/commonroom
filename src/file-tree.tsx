@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import type { KeyboardEvent } from 'react';
+import { useRef, useEffect } from 'react';
 
 interface Entry {
   type: 'directory' | 'file';
@@ -10,11 +11,12 @@ interface Entry {
 }
 
 interface TreeProps {
+  previews: boolean;
   entries: Entry[];
   current: string;
   pending: Set<string>;
   folders: Map<string, boolean>;
-  open(path: string): void;
+  open(path: string, keep: boolean): void;
   toggle: (path: string, open: boolean) => void;
 }
 
@@ -30,7 +32,21 @@ export function FileIcon({ name }: { name: string }) {
     <svg viewBox="0 0 16 16"><path d="M3 1.5h6l4 4v9H3zM9 2v4h4"/></svg>}</span>;
 }
 
-function Tree({ entries, pending, current, folders, open: openFile, toggle }: TreeProps) {
+function Tree({ entries, pending, current, folders, previews, open: openFile, toggle }: TreeProps) {
+  const pendingClick = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!previews) return;
+    const cancel = () => window.clearTimeout(pendingClick.current);
+    window.addEventListener('pointerdown', cancel, true);
+    window.addEventListener('keydown', cancel, true);
+    window.addEventListener('resize', cancel);
+    return () => {
+      cancel();
+      window.removeEventListener('pointerdown', cancel, true);
+      window.removeEventListener('keydown', cancel, true);
+      window.removeEventListener('resize', cancel);
+    };
+  }, [previews]);
   const counts = new Map<string, number>();
   for (const path of pending) {
     for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) {
@@ -43,7 +59,17 @@ function Tree({ entries, pending, current, folders, open: openFile, toggle }: Tr
     const label = <span className="tree-file-name">{name}</span>;
     if (item.type === 'file') {
       const changed = pending.has(path);
-      return <button key={path} data-file={path} onClick={() => openFile(path)} className={'tree-file' + (current === path ? ' active' : '')}
+      return <button key={path} data-file={path} onClick={event => {
+        const button = event.currentTarget;
+        const keep = event.detail >= 2 || event.shiftKey;
+        // In a drawer, opening on the first mouse click removes the double-click target.
+        if (previews && !keep && event.detail === 1 && matchMedia('(max-width:900px)').matches &&
+            (event.nativeEvent as PointerEvent).pointerType !== 'touch') {
+          pendingClick.current = window.setTimeout(() => {
+            if (button.isConnected && !inClosedFolder(button) && button.getClientRects().length) openFile(path, false);
+          }, 400);
+        } else openFile(path, keep);
+      }} className={'tree-file' + (current === path ? ' active' : '')}
         aria-current={current === path ? 'page' : undefined} title={path + (changed ? ' · Pending review' : '')}>
         <FileIcon name={name}/>{label}
         {changed && <span className="change-dot" role="img" aria-label="Pending review"/>}

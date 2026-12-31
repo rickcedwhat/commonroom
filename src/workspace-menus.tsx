@@ -8,6 +8,7 @@ type Kind = 'file' | 'directory' | 'root';
 type Tab = {
   path: string;
   pinned?: boolean;
+  preview?: boolean;
   writing?: boolean;
   conflict?: boolean;
   loadPromise?: Promise<unknown> | null;
@@ -49,7 +50,9 @@ function actionsFor(target: Target, workspace: Workspace): Action[] {
     },
   });
   return [
+    ...(tab.preview ? [{ label: 'Keep Open', run() { tab.preview = false; changed(); } }] : []),
     { label: tab.pinned ? 'Unpin' : 'Pin', run() {
+      tab.preview = false;
       tab.pinned = !tab.pinned;
       tabs().sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
       changed();

@@ -11,12 +11,14 @@ interface ShellState {
   file: string;
   panelOpen: boolean;
   filesOpen: boolean;
+  previews: boolean;
   conflict: boolean;
   comparing: boolean;
 }
 interface Actions {
   switchProject(project: string): Promise<void>;
   toggleFiles(): void;
+  togglePreviews(): void;
   recover(): void;
   questions(): void;
   openPanel(): void;
@@ -26,12 +28,18 @@ interface Actions {
 }
 
 // Keep the hosts for Monaco, the panel roots and their controllers stable across updates.
-const explorer = (
+const Explorer = ({ enabled, toggle }: { enabled: boolean; toggle(): void }) => (
   <>
     <aside id="explorer" className="explorer">
       <div className="explorer-head">
         <span>Explorer</span>
         <span className="explorer-head-actions">
+          <button type="button" aria-label="Preview tabs" aria-pressed={enabled} onClick={toggle}
+            title={enabled ? 'Disable preview tabs · Double-click a file to keep it open' : 'Enable preview tabs · Reuse one tab while browsing'}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
+              <path d="M1 8Q8 -2 15 8Q8 18 1 8Z"/><circle cx="8" cy="8" r="2.3"/>
+            </svg>
+          </button>
           <button id="collapse-folders" disabled type="button" aria-label="Collapse All" title="Collapse All">
             <svg
               width="16"
@@ -116,7 +124,7 @@ const editorArea = (
       </div>
       <div id="media-viewport" className="media-viewport" tabIndex={0}>
         <div className="media-canvas">
-          <img id="media-image" className="hidden" alt="" />
+          <div id="media-image-host" style={{ display: 'contents' }} />
           <div id="media-message" className="media-message" role="status"></div>
         </div>
       </div>
@@ -221,7 +229,7 @@ function WorkspaceShell({ actions, state }: { actions: Actions; state: ShellStat
       <div className="app-shell">
         {header}
         <div className="work-area">
-          {explorer}
+          <Explorer enabled={state.previews} toggle={actions.togglePreviews}/>
           <div
             id="explorer-resizer"
             className="pane-resizer"
@@ -285,7 +293,7 @@ export function mountShell(container: HTMLElement, actions: Actions) {
     drafts: 0,
     questions: 'Questions',
     file: '',
-    panelOpen: true, filesOpen: true,
+    panelOpen: true, filesOpen: true, previews: false,
     conflict: false,
     comparing: false,
   };
